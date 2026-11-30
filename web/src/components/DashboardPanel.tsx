@@ -131,8 +131,11 @@ export default function DashboardPanel({ config, connected, health, profile }: P
   const alertOn = hpc
   const ned = ind?.qte_eau_chaude
 
-  const avgTemp = zones.length > 0
-    ? zones.reduce((s, z) => s + (z.CurrentTemperature ?? 0), 0) / zones.filter((z) => z.CurrentTemperature != null).length
+  const measuredTemps = zones
+    .map((z) => z.CurrentTemperature)
+    .filter((t): t is number => t != null)
+  const avgTemp = measuredTemps.length > 0
+    ? measuredTemps.reduce((s, t) => s + t, 0) / measuredTemps.length
     : null
 
   const apiPeopleIdx = ind?.settings?.people ?? 0

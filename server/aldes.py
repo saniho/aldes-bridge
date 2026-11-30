@@ -33,9 +33,12 @@ from .device_profile import (
     DEFAULT_AIR_MODE_CODES,
     DEFAULT_WATER_MODE_CODES,
     air_mode_code,
+    plausible_zone_setpoint,
+    plausible_zone_temp,
     telemetry_field,
     telemetry_key_for,
     water_mode_code,
+    zone_state,
 )
 from .utils import parse_json_payload
 
@@ -163,25 +166,35 @@ def _derive_reference(telemetry, profile=None):
 def build_thermostats(telemetry, profile=None):
     """Construit la liste des thermostats depuis <temp_prefix>x/<setpoint_prefix>x.
 
-    Un thermostat est actif si sa temperature mesuree est non nulle.
-    L'id (ThermostatId) est l'index de zone, stable entre 2 appels.
+    Un thermostat est actif si sa consigne est plausible, ou si sa temperature
+    mesuree est plausible et positive : la discovery HA et l'API de rejeu
+    partagent ainsi la meme regle (zone_state). Une valeur aberrante devient
+    None au lieu d'etre exposee. L'id (ThermostatId) est l'index de zone,
+    stable entre 2 appels.
     """
     temp_prefix = telemetry_field(profile, "zone_temp_prefix", "MT")
     setpoint_prefix = telemetry_field(profile, "zone_setpoint_prefix", "UsC")
     zone_count = int(telemetry_field(profile, "zone_count", 10))
     thermostats = []
     for i in range(zone_count):
-        measured = _num(telemetry.get("%s%d" % (temp_prefix, i)))
-        if measured is None or measured <= 0:
+        measured, setpoint, active = zone_state(
+            telemetry.get("%s%d" % (temp_prefix, i)),
+            telemetry.get("%s%d" % (setpoint_prefix, i)),
+            profile,
+        )
+        if not active:
             continue
-        setpoint = _num(telemetry.get("%s%d" % (setpoint_prefix, i)))
         thermostats.append({
             "ThermostatId": str(i),
             "thermostatId": str(i),
             "Name": "Zone %d" % (i + 1),
-            "CurrentTemperature": round(measured, 1),
+            "CurrentTemperature": (
+                round(measured, 1)
+                if measured is not None and plausible_zone_temp(measured, profile)
+                else None
+            ),
             "CurrentHumidity": None,
-            "TemperatureSet": round(setpoint, 1) if setpoint else None,
+            "TemperatureSet": round(setpoint, 1) if plausible_zone_setpoint(setpoint, profile) else None,
         })
     return thermostats
 
@@ -238,7 +251,7 @@ def build_product(telemetry, connected, profile=None):
     if people is not None:
         people = max(0, min(_HOME_COMPOSITION_MAX - 1, int(people)))
     temp_prefix = telemetry_field(profile, "zone_temp_prefix", "MT")
-    temp = _num(telemetry.get("%s0" % temp_prefix))
+    temp, _, _ = zone_state(telemetry.get("%s0" % temp_prefix), None, profile)
     dt_field = telemetry_key_for(profile, "product.lastUpdatedDate", "dt")
 
     return {

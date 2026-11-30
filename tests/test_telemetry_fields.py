@@ -11,7 +11,14 @@ from datetime import datetime, timezone
 
 from server.aldes import build_product, build_thermostats, build_products, capture_telemetry
 from server.appstate import AppState
-from server.device_profile import load_profile, telemetry_field, telemetry_key_for
+from server.device_profile import (
+    load_profile,
+    plausible_hot_water,
+    sanitize_telemetry,
+    telemetry_field,
+    telemetry_key_for,
+    zone_state,
+)
 from server.events import EventBus
 from server.ha.client import HADiscoveryClient
 from server.ha.discovery_config import _air_mode_code, _get_min_max, detect_active_zones
@@ -168,6 +175,42 @@ def test_build_thermostats_without_profile_keeps_legacy_prefixes():
     }]
 
 
+def test_build_thermostats_ignores_aberrant_zones():
+    """Issue #82 : la trame aberrante ne cree pas de thermostat fantome."""
+    data = {"MT0": 21.0, "UsC0": 20.0, "MT5": -15.36, "MT6": 107.49,
+            "MT7": 84.47, "MT8": -324.54, "MT9": 0.08}
+    thermostats = build_thermostats(data, load_profile("tone-aquaair"))
+    assert [t["ThermostatId"] for t in thermostats] == ["0"]
+
+
+def test_build_thermostats_drops_aberrant_setpoint():
+    thermostats = build_thermostats({"MT0": 21.0, "UsC0": 107.0},
+                                    load_profile("tone-aquaair"))
+    assert thermostats[0]["TemperatureSet"] is None
+
+
+def test_build_thermostats_includes_setpoint_only_zone():
+    """Zone active via consigne, sans temperature : meme regle que la discovery."""
+    thermostats = build_thermostats({"MT5": 0.0, "UsC5": 20.0},
+                                    load_profile("tone-aquaair"))
+    assert thermostats == [{
+        "ThermostatId": "5",
+        "thermostatId": "5",
+        "Name": "Zone 6",
+        "CurrentTemperature": None,
+        "CurrentHumidity": None,
+        "TemperatureSet": 20.0,
+    }]
+
+
+def test_zone_state_keeps_zero_but_drops_aberrant():
+    profile = load_profile("tone-aquaair")
+    assert zone_state(0.0, 0.0, profile) == (0.0, 0.0, False)
+    assert zone_state(107.49, 20.0, profile) == (None, 20.0, True)
+    assert zone_state(21.0, 107.0, profile) == (21.0, None, True)
+    assert zone_state(-2.0, 18.0, profile) == (-2.0, 18.0, True)
+
+
 def test_build_products_uses_state_profile():
     state = _state(_custom_profile())
     state.telemetry["SERIAL123_TONE"] = dict(CUSTOM_TELEMETRY)
@@ -195,6 +238,38 @@ def test_detect_active_zones_profile_prefixes_and_count():
     assert detect_active_zones(None, _custom_profile()) == []
 
 
+# Trame aberrante du 24/11 (issue #82) : valeurs decodees de travers.
+ABERRANT_FRAME = {
+    "MT4": 0.0, "MT5": -15.36, "MT6": 107.49, "MT7": 84.47,
+    "MT8": -324.54, "MT9": 0.08,
+    **{f"UsC{i}": 0.0 for i in range(10)},
+}
+
+
+def test_detect_active_zones_ignores_aberrant_frame():
+    assert detect_active_zones(ABERRANT_FRAME, load_profile("tone-aquaair")) == []
+
+
+def test_detect_active_zones_keeps_zone_without_setpoint():
+    """Zone en mode Off : temperature plausible, consigne a 0 -> active."""
+    assert detect_active_zones({"MT0": 20.5, "UsC0": 0.0}) == [0]
+
+
+def test_detect_active_zones_keeps_cold_zone_with_setpoint():
+    """Zone froide (garage) : temperature negative mais consigne plausible."""
+    assert detect_active_zones({"MT0": -2.0, "UsC0": 18.0}) == [0]
+
+
+def test_detect_active_zones_uses_profile_bounds():
+    profile = _custom_profile()
+    profile.telemetry.update({
+        "zone_temp_min": 10, "zone_temp_max": 25,
+        "zone_zero_eps": 1, "zone_setpoint_max": 30,
+    })
+    data = {"TempZ0": 9.0, "ConsigneZ0": 0.0, "TempZ1": 21.0, "ConsigneZ1": 0.0}
+    assert detect_active_zones(data, profile) == [1]
+
+
 def test_air_mode_code_and_min_max_read_profile_field():
     profile = _custom_profile()
     data = {"ModeIdx": 5, "CMiST": 10, "CMaST": 30, "FMiST": 15, "FMaST": 25}
@@ -203,6 +278,84 @@ def test_air_mode_code_and_min_max_read_profile_field():
     assert _get_min_max(data, profile) == (15, 25)
     heat = dict(data, ModeIdx=1)
     assert _get_min_max(heat, profile) == (10, 30)
+
+
+# --- Plausibilite du niveau ECS (NED) — issue #86 ---
+
+
+def test_plausible_hot_water_bounds():
+    profile = load_profile("tone-aquaair")
+    for value in (0, 75, 100, "75"):
+        assert plausible_hot_water(value, profile) is True
+    for value in (100.1, 1600, -1, "abc", None):
+        assert plausible_hot_water(value, profile) is False
+
+
+def test_sanitize_telemetry_drops_aberrant_ned_for_pac():
+    profile = load_profile("tone-aquaair")
+    data = {"NED": 1600, "MT0": 21.0, "UDM": 0}
+    cleaned = sanitize_telemetry(data, profile)
+    assert "NED" not in cleaned
+    assert cleaned["MT0"] == 21.0
+    assert cleaned["UDM"] == 0
+    assert data["NED"] == 1600
+
+
+def test_sanitize_telemetry_keeps_valid_ned_for_pac():
+    profile = load_profile("tone-aquaair")
+    data = {"NED": 100, "MT0": 21.0}
+    assert sanitize_telemetry(data, profile) == data
+
+
+def test_sanitize_telemetry_does_not_filter_vmc():
+    profile = load_profile("inspirair-home-s")
+    data = {"NED": 1600}
+    assert sanitize_telemetry(data, profile) == data
+
+
+def test_sanitize_telemetry_drops_aberrant_zone_values():
+    profile = load_profile("tone-aquaair")
+    data = {"MT5": 107.49, "UsC5": 107.0, "MT6": -2.0, "UsC6": 0.0,
+            "MT7": 0.08, "UsC7": 20.0}
+    cleaned = sanitize_telemetry(data, profile)
+    assert "MT5" not in cleaned and "UsC5" not in cleaned
+    assert cleaned["MT6"] == -2.0 and cleaned["UsC6"] == 0.0
+    assert cleaned["MT7"] == 0.08 and cleaned["UsC7"] == 20.0
+    assert data["MT5"] == 107.49
+
+
+class _FakeHistory:
+    def __init__(self):
+        self.records = []
+
+    def record_telemetry(self, data):
+        self.records.append(dict(data))
+
+
+def test_capture_telemetry_ignores_aberrant_ned():
+    state = _state(load_profile("tone-aquaair"))
+    state.history = _FakeHistory()
+    capture_telemetry(state, json.dumps({"productid": "P_TONE", "NED": 75}))
+    capture_telemetry(state, json.dumps({"productid": "P_TONE", "NED": 1600}))
+    assert state.telemetry["P_TONE"]["NED"] == 75
+    assert all(record.get("NED") != 1600 for record in state.history.records)
+
+
+def test_build_product_uses_last_valid_ned():
+    state = _state(load_profile("tone-aquaair"))
+    capture_telemetry(state, json.dumps({"productid": "P_TONE", "NED": 75}))
+    capture_telemetry(state, json.dumps({"productid": "P_TONE", "NED": 1600}))
+    products = build_products(state)
+    assert products[0]["indicator"]["qte_eau_chaude"] == 75
+
+
+def test_build_product_ignores_aberrant_zone0_temperature():
+    profile = load_profile("tone-aquaair")
+    assert build_product({"MT0": 107.49}, True,
+                         profile)["indicator"]["tmp_principal"] is None
+    state = _state(profile)
+    capture_telemetry(state, json.dumps({"productid": "P_TONE", "MT0": 107.49}))
+    assert build_products(state)[0]["indicator"]["tmp_principal"] is None
 
 
 # --- Client HA ---
