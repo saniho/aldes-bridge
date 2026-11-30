@@ -5,6 +5,7 @@ modes, commandes, labels historique, et configuration UI.
 
 Les profils sont des fichiers YAML dans le dossier profiles/.
 """
+import logging
 import os
 import re
 
@@ -12,6 +13,8 @@ import yaml
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROFILES_DIR = os.path.join(APP_ROOT, "profiles")
+
+_log = logging.getLogger("aldes-profile")
 
 
 class DeviceProfile:
@@ -266,6 +269,14 @@ def _zone_float_field(profile, name, default):
         return float(default)
 
 
+def _zone_value(value):
+    """Valeur numerique, ou None si absente / non convertible."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def zone_temp_range(profile=None):
     """(min, max) plausibles d'une temperature de zone, declares par le profil."""
     return (
@@ -279,21 +290,36 @@ def zone_zero_eps(profile=None):
     return _zone_float_field(profile, "zone_zero_eps", DEFAULT_ZONE_ZERO_EPS)
 
 
-def plausible_zone_temp(value, profile=None):
-    """Temperature de zone exploitable : non nulle et dans la plage du profil."""
-    try:
-        val = float(value)
-    except (TypeError, ValueError):
+def zone_temp_in_range(value, profile=None):
+    """Temperature de zone dans la plage du profil (0 reste une valeur valide)."""
+    val = _zone_value(value)
+    if val is None:
         return False
     lo, hi = zone_temp_range(profile)
-    return lo <= val <= hi and abs(val) > zone_zero_eps(profile)
+    return lo <= val <= hi
+
+
+def zone_setpoint_in_range(value, profile=None):
+    """Consigne de zone dans [0, plafond] du profil (0 = zone eteinte)."""
+    val = _zone_value(value)
+    if val is None:
+        return False
+    return 0.0 <= val <= _zone_float_field(
+        profile, "zone_setpoint_max", DEFAULT_ZONE_SETPOINT_MAX)
+
+
+def plausible_zone_temp(value, profile=None):
+    """Temperature de zone exploitable : non nulle et dans la plage du profil."""
+    val = _zone_value(value)
+    if val is None:
+        return False
+    return zone_temp_in_range(val, profile) and abs(val) > zone_zero_eps(profile)
 
 
 def plausible_zone_setpoint(value, profile=None):
     """Consigne de zone exploitable : positive et sous le plafond du profil."""
-    try:
-        val = float(value)
-    except (TypeError, ValueError):
+    val = _zone_value(value)
+    if val is None:
         return False
     return zone_zero_eps(profile) < val <= _zone_float_field(
         profile, "zone_setpoint_max", DEFAULT_ZONE_SETPOINT_MAX)
@@ -308,10 +334,83 @@ def zone_active(mt_value, setpoint_value, profile=None):
     """
     if plausible_zone_setpoint(setpoint_value, profile):
         return True
-    try:
-        return plausible_zone_temp(mt_value, profile) and float(mt_value) > 0
-    except (TypeError, ValueError):
+    temp = _zone_value(mt_value)
+    return temp is not None and plausible_zone_temp(temp, profile) and temp > 0
+
+
+def zone_state(mt_value, setpoint_value, profile=None):
+    """Etat filtre d'une zone : (temperature, consigne, active).
+
+    Une valeur hors plage devient None ; 0 reste valide (zone inactive,
+    consigne eteinte) et ne doit pas etre confondu avec une trame aberrante.
+    """
+    temp = _zone_value(mt_value)
+    if temp is not None and not zone_temp_in_range(temp, profile):
+        temp = None
+    setpoint = _zone_value(setpoint_value)
+    if setpoint is not None and not zone_setpoint_in_range(setpoint, profile):
+        setpoint = None
+    return temp, setpoint, zone_active(temp, setpoint, profile)
+
+
+# Plage de plausibilite du niveau ECS (%). Une trame aberrante peut envoyer
+# une valeur decodee de travers (ex. NED=1600) : elle est ignoree. Ce controle
+# ne s'applique qu'aux profils PAC (type: pac), seuls a exposer NED.
+DEFAULT_HOT_WATER_MIN = 0.0
+DEFAULT_HOT_WATER_MAX = 100.0
+
+
+def hot_water_range(profile=None):
+    """(min, max) plausibles du niveau ECS, declares par le profil PAC."""
+    return (
+        _zone_float_field(profile, "hot_water_min", DEFAULT_HOT_WATER_MIN),
+        _zone_float_field(profile, "hot_water_max", DEFAULT_HOT_WATER_MAX),
+    )
+
+
+def plausible_hot_water(value, profile=None):
+    """Niveau ECS exploitable : dans la plage du profil (0..100 % par defaut)."""
+    val = _zone_value(value)
+    if val is None:
         return False
+    lo, hi = hot_water_range(profile)
+    return lo <= val <= hi
+
+
+def sanitize_telemetry(data, profile=None):
+    """Retire d'une trame les champs aberrants que le profil permet de borner.
+
+    Le niveau ECS (NED) n'est controle que pour les profils PAC. Les zones
+    sont filtrees des qu'un profil est fourni : une temperature ou une consigne
+    hors plage est retiree de la trame, donc la derniere valeur valide est
+    conservee par l'appelant. 0 reste valide (zone inactive / consigne
+    eteinte) et ne doit pas etre confondu avec une trame aberrante.
+    """
+    if not isinstance(data, dict) or profile is None:
+        return data
+
+    sanitized = data
+    if getattr(profile, "type", None) == "pac":
+        field = telemetry_field(profile, "hot_water_field", "NED")
+        if field in sanitized and not plausible_hot_water(sanitized[field], profile):
+            sanitized = dict(sanitized)
+            value = sanitized.pop(field)
+            _log.debug("telemetrie: %s=%r hors plage, valeur ignoree", field, value)
+
+    temp_prefix = telemetry_field(profile, "zone_temp_prefix", "MT")
+    setpoint_prefix = telemetry_field(profile, "zone_setpoint_prefix", "UsC")
+    zone_count = int(telemetry_field(profile, "zone_count", 10))
+    for i in range(zone_count):
+        for key, in_range in (
+            (f"{temp_prefix}{i}", zone_temp_in_range),
+            (f"{setpoint_prefix}{i}", zone_setpoint_in_range),
+        ):
+            if key in sanitized and not in_range(sanitized[key], profile):
+                if sanitized is data:
+                    sanitized = dict(data)
+                value = sanitized.pop(key)
+                _log.debug("telemetrie: %s=%r hors plage, valeur ignoree", key, value)
+    return sanitized
 
 
 # Codes de mode par defaut (circuits d'une PAC Aldes), utilises quand le

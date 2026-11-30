@@ -10,7 +10,15 @@ from datetime import datetime, timedelta, timezone
 
 from .. import mqtt
 from ..appstate import emit_message
-from ..device_profile import air_mode_code, telemetry_field, water_mode_code
+from ..device_profile import (
+    air_mode_code,
+    plausible_zone_temp,
+    sanitize_telemetry,
+    telemetry_field,
+    water_mode_code,
+    zone_setpoint_in_range,
+    zone_state,
+)
 from ..utils import iso, safe_float
 from .mode_mappings import (
     ALDES_TO_HA_MODE, HA_MODE_TO_ALDES,
@@ -550,6 +558,7 @@ class HADiscoveryClient(threading.Thread):
     def publish_telemetry(self, data):
         if not self._sock:
             return
+        data = sanitize_telemetry(data, self._profile())
         if self._is_vmc():
             self._publish_vmc_telemetry(data)
             return
@@ -584,8 +593,12 @@ class HADiscoveryClient(threading.Thread):
         consignes = self.state.consignes_state()
         active_zones = detect_active_zones(data, profile)
         for zone_idx in active_zones:
-            temp = safe_float(data.get(f"{temp_prefix}{zone_idx}"))
-            if temp is not None:
+            temp, consigne, _ = zone_state(
+                data.get(f"{temp_prefix}{zone_idx}"),
+                data.get(f"{setpoint_prefix}{zone_idx}"),
+                profile,
+            )
+            if temp is not None and plausible_zone_temp(temp, profile):
                 self._safe_send(mqtt.build_publish(
                     f"{self.prefix}/state/zone{zone_idx}/temperature",
                     f"{temp:.1f}", qos=1, retain=True
@@ -596,10 +609,11 @@ class HADiscoveryClient(threading.Thread):
                         f"{temp:.1f}", qos=1, retain=True
                     ))
 
-            consigne = safe_float(data.get(f"{setpoint_prefix}{zone_idx}"))
             entry = consignes.get(str(zone_idx))
             if entry and not entry.get("confirmed"):
-                consigne = float(entry["requested"])
+                requested = safe_float(entry["requested"])
+                if requested is not None and zone_setpoint_in_range(requested, profile):
+                    consigne = requested
             if consigne is not None:
                 self._safe_send(mqtt.build_publish(
                     f"{self.prefix}/state/zone{zone_idx}/consigne",

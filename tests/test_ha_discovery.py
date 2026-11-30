@@ -507,6 +507,56 @@ def test_publish_telemetry_ecs_values():
     assert "aldes/state/sensor/TBHa" in payloads
 
 
+def test_publish_telemetry_ignores_aberrant_ned_for_pac():
+    state = AppState("127.0.0.1", 8883, EventBus())
+    state.profile = load_profile("tone-aquaair")
+    state._connected = True
+    published = []
+
+    class FakeSock:
+        def sendall(self, data):
+            published.append(data)
+            return True
+
+    client = HADiscoveryClient(state)
+    client._sock = FakeSock()
+    client._send_lock = threading.Lock()
+
+    client.publish_telemetry({"NED": 1600, "UDM": 1})
+    payloads = b"".join(published).decode("utf-8", errors="replace")
+    assert "aldes/state/sensor/NED" not in payloads
+
+    published.clear()
+    client.publish_telemetry({"NED": 80})
+    payloads = b"".join(published).decode("utf-8", errors="replace")
+    assert "aldes/state/sensor/NED" in payloads
+
+
+def test_publish_telemetry_ignores_aberrant_zone_values():
+    """Une valeur de zone aberrante n'est pas publiee, la zone reste visible."""
+    state = AppState("127.0.0.1", 8883, EventBus())
+    state.profile = load_profile("tone-aquaair")
+    state._connected = True
+    published = []
+
+    class FakeSock:
+        def sendall(self, data):
+            published.append(data)
+            return True
+
+    client = HADiscoveryClient(state)
+    client._sock = FakeSock()
+    client._send_lock = threading.Lock()
+
+    client.publish_telemetry({"MT5": 107.49, "UsC5": 20.0,
+                              "MT0": 21.0, "UsC0": 107.0})
+    payloads = b"".join(published).decode("utf-8", errors="replace")
+    assert "aldes/state/zone5/temperature" not in payloads
+    assert "aldes/state/zone5/consigne" in payloads
+    assert "aldes/state/zone0/temperature" in payloads
+    assert "aldes/state/zone0/consigne" not in payloads
+
+
 def test_profile_program_commands_are_converted_to_aldes_codes():
     events = EventBus()
     state = AppState("127.0.0.1", 8883, events)

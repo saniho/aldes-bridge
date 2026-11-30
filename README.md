@@ -504,9 +504,17 @@ telemetry:
   zone_temp_prefix: MT
   zone_count: 10
   zone_setpoint_prefix: UsC
+  # Plages de plausibilite : une trame aberrante est ignoree plutot que
+  # publiee (0 reste valide : zone inactive / consigne eteinte).
+  zone_temp_min: -30
+  zone_temp_max: 60
+  zone_zero_eps: 0.5
+  zone_setpoint_max: 40
   air_mode_field: UAM
   water_mode_field: UDM
   hot_water_field: NED
+  hot_water_min: 0
+  hot_water_max: 100
   people_field: NpiH
   vac_start_field: Dvac
   vac_end_field: Fvac

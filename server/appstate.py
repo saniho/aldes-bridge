@@ -4,7 +4,7 @@ import logging
 import threading
 import time
 
-from .device_profile import telemetry_field
+from .device_profile import sanitize_telemetry, telemetry_field
 from .events import EventBus
 from .mqtt import build_publish, parse_connect
 from .utils import atomic_write_json, iso, read_json
@@ -372,6 +372,7 @@ class AppState:
         Memorisera la derniere valeur connue (survit au prochain flux et au
         redemarrage) et horodate la mise a jour cote serveur (_upd_at, epoch UTC).
         """
+        data = sanitize_telemetry(data, self.profile)
         with self._lock:
             current = dict(self.telemetry.get(pid, {}))
             # Log les changements de temperature/consigne

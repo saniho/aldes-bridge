@@ -2,7 +2,7 @@
 import json
 import logging
 
-from ..device_profile import air_mode_code, telemetry_field, zone_active
+from ..device_profile import air_mode_code, telemetry_field, zone_state
 from ..utils import safe_float
 from .mode_mappings import (
     ALDES_TO_HA_PRESET, ALDES_WATER_TO_HA,
@@ -62,10 +62,11 @@ def _get_min_max(data, profile=None):
 def detect_active_zones(data, profile=None):
     """Zones actives d'une trame, filtrees par plausibilite.
 
-    Une zone est active si sa temperature mesuree est plausible, ou sa
-    consigne. Les valeurs hors plage (trame decodee de travers) ou quasi
-    nulles sont ignorees : sans ce filtre, une trame aberrante creait des
-    entites climate fantomes dans Home Assistant (issue #82).
+    Une zone est active si sa consigne est plausible, ou sa temperature
+    mesuree plausible et positive (regle partagee avec l'API via zone_state).
+    Les valeurs hors plage (trame decodee de travers) ou quasi nulles sont
+    ignorees : sans ce filtre, une trame aberrante creait des entites climate
+    fantomes dans Home Assistant (issue #82).
     """
     if data is None:
         return []
@@ -74,8 +75,9 @@ def detect_active_zones(data, profile=None):
     zone_count = int(telemetry_field(profile, "zone_count", 10))
     zones = []
     for i in range(zone_count):
-        if zone_active(data.get(f"{temp_prefix}{i}"),
-                       data.get(f"{setpoint_prefix}{i}"), profile):
+        _, _, active = zone_state(data.get(f"{temp_prefix}{i}"),
+                                  data.get(f"{setpoint_prefix}{i}"), profile)
+        if active:
             zones.append(i)
     return zones
 
