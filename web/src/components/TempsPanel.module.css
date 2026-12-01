@@ -207,6 +207,71 @@
   font-size: 12px;
 }
 
+.antil {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
+  background: var(--bg-node);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.antilHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.antilTitle {
+  font-size: 12px;
+  color: var(--text-soft);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.antilControls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.antilDay {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.antilDayLabel {
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.antilSelect {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.antilSelect:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.antilSending,
+.antilHint {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
 .tableTitle {
   font-size: 12px;
   color: var(--text-soft);

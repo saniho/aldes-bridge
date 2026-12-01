@@ -100,7 +100,7 @@ history_labels:
         - { key: TBHa, label: "Ballon ECS — haut (°C)" }
         - { key: NED, label: "Niveau ECS (%)" }
         - { key: BECS, label: "Besoin ECS (état)" }
-        - { key: AntiL, label: "Protection anti-légionelles" }
+        - { key: AntiL, label: "Protection anti-légionelles (0=off, 1-7=jour ISO)" }
     - name: "Modes & état"
       keys:
         - { key: UAM, label: "Mode air (indice)" }
@@ -233,6 +233,31 @@ commands:
         options:
           - { code: "1", label: "ON (override)" }
           - { code: "0", label: "OFF" }
+  - id: set_antil
+    label: "Activer/désactiver l'anti-légionelles"
+    method: antilegio
+    topic_pattern: "device/{device_id}/messages/devicebound"
+    params:
+      - name: value
+        type: enum
+        options:
+          - { code: "1", label: "ON" }
+          - { code: "0", label: "OFF" }
+  - id: set_antil_day
+    label: "Jour du traitement anti-légionelles"
+    method: antilegio
+    topic_pattern: "device/{device_id}/messages/devicebound"
+    params:
+      - name: day
+        type: enum
+        options:
+          - { code: "1", label: "Lundi" }
+          - { code: "2", label: "Mardi" }
+          - { code: "3", label: "Mercredi" }
+          - { code: "4", label: "Jeudi" }
+          - { code: "5", label: "Vendredi" }
+          - { code: "6", label: "Samedi" }
+          - { code: "7", label: "Dimanche" }
 
 # ── Configuration UI ──
 ui:
@@ -300,7 +325,18 @@ ha_discovery:
         binary: true
         device_class: "running"
         icon: "mdi:cog"
-    select: []
+    select:
+      - id: "aldes_antil_day"
+        name: "Jour traitement anti-légionelles"
+        icon: "mdi:calendar-week"
+        options:
+          - "Lundi"
+          - "Mardi"
+          - "Mercredi"
+          - "Jeudi"
+          - "Vendredi"
+          - "Samedi"
+          - "Dimanche"
     water_heater:
       - id: "aldes_ballon"
         name: "Ballon ECS"
@@ -350,5 +386,10 @@ ha_discovery:
       - id: "aldes_vacation_enable"
         name: "Vacances Activer"
         icon: "mdi:calendar-check"
+        payload_on: "on"
+        payload_off: "off"
+      - id: "aldes_antil_enable"
+        name: "Protection anti-légionelles"
+        icon: "mdi:shield-check"
         payload_on: "on"
         payload_off: "off"

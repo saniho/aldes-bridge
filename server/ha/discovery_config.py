@@ -14,6 +14,10 @@ _log = logging.getLogger("aldes-ha-discovery")
 _COOLING_CODES = frozenset({"F", "G", "H", "I"})
 _HEATING_CODES = frozenset({"B", "C", "D", "E"})
 
+# AntiL encode l'etat et le jour dans une seule valeur : 0 = inactif,
+# 1..7 = actif du lundi au dimanche.
+ANTIL_DAYS = ("Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche")
+
 
 def _air_mode_code(data, profile=None):
     raw = data.get(telemetry_field(profile, "air_mode_field", "UAM"), "") if data else ""
@@ -280,9 +284,9 @@ def build_discovery_config(device_id, profile, prefix="aldes", data=None,
     antil_config = {
         "name": "Protection anti-légionelles",
         "unique_id": f"aldes_{device_id}_antil",
-        "state_topic": f"{prefix}/state/sensor/AntiL",
-        "payload_on": "1",
-        "payload_off": "0",
+        "state_topic": f"{prefix}/state/antil",
+        "payload_on": "on",
+        "payload_off": "off",
         "device_class": "running",
         "device": {"identifiers": [f"aldes_{device_id}"]},
         "icon": "mdi:shield-check",
@@ -291,6 +295,35 @@ def build_discovery_config(device_id, profile, prefix="aldes", data=None,
         "payload_not_available": "offline",
     }
     configs.append((f"{discovery_prefix}/binary_sensor/antil/config", json.dumps(antil_config, ensure_ascii=False)))
+
+    antil_enable_config = {
+        "name": "PAC Aldes Protection anti-légionelles",
+        "unique_id": f"aldes_{device_id}_antil_enable",
+        "state_topic": f"{prefix}/state/antil",
+        "command_topic": f"{prefix}/set/antil",
+        "payload_on": "on",
+        "payload_off": "off",
+        "device": {"identifiers": [f"aldes_{device_id}"]},
+        "icon": "mdi:shield-check",
+        "availability_topic": f"{prefix}/state/available",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+    }
+    configs.append((f"{discovery_prefix}/switch/antil/config", json.dumps(antil_enable_config, ensure_ascii=False)))
+
+    antil_day_config = {
+        "name": "PAC Aldes Jour traitement anti-légionelles",
+        "unique_id": f"aldes_{device_id}_antil_day",
+        "state_topic": f"{prefix}/state/antil_day",
+        "command_topic": f"{prefix}/set/antil_day",
+        "options": list(ANTIL_DAYS),
+        "device": {"identifiers": [f"aldes_{device_id}"]},
+        "icon": "mdi:calendar-week",
+        "availability_topic": f"{prefix}/state/available",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+    }
+    configs.append((f"{discovery_prefix}/select/antil_day/config", json.dumps(antil_day_config, ensure_ascii=False)))
 
     water_heater_config = {
         "name": "Ballon ECS",

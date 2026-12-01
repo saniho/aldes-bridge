@@ -164,6 +164,99 @@ function ballonMode(code: string | null, waterLabels: Record<string, string>): {
   return { label: m, on: code !== 'L' }
 }
 
+const ANTIL_DAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche']
+
+interface AntilProps {
+  product: AldesProduct
+  clientId?: string | null
+  connected?: boolean
+}
+
+function AntilControls({ product, clientId, connected }: AntilProps) {
+  const enabled = !!product.indicator.antilegionelles
+  const day = product.indicator.antilegionelles_jour ?? null
+  const [localEnabled, setLocalEnabled] = useState(enabled)
+  const [localDay, setLocalDay] = useState<number>(day ?? 1)
+  const [sending, setSending] = useState(false)
+
+  useEffect(() => {
+    setLocalEnabled(enabled)
+  }, [enabled])
+
+  useEffect(() => {
+    if (day != null) setLocalDay(day)
+  }, [day])
+
+  const send = async (value: number) => {
+    if (!clientId || !connected || sending) return
+    setSending(true)
+    try {
+      const payload = JSON.stringify({
+        id: 1,
+        jsonrpc: '2.0',
+        method: 'antilegio',
+        params: [String(value)],
+      })
+      await sendCommand(`devices/${clientId}/messages/devicebound`, payload, 1)
+    } catch (e) {
+      setLocalEnabled(enabled)
+      setLocalDay(day ?? 1)
+      alert(`échec anti-légionelles : ${(e as Error).message}`)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const toggle = () => {
+    const next = !localEnabled
+    setLocalEnabled(next)
+    void send(next ? localDay : 0)
+  }
+
+  const changeDay = (value: number) => {
+    setLocalDay(value)
+    setLocalEnabled(true)
+    void send(value)
+  }
+
+  return (
+    <div className={styles.antil}>
+      <div className={styles.antilHead}>
+        <span className={styles.antilTitle}>Anti-légionelles</span>
+        <span className={styles.badge + ' ' + (localEnabled ? styles.on : styles.off)}>
+          {localEnabled ? 'actif' : 'inactif'}
+        </span>
+      </div>
+      <div className={styles.antilControls}>
+        <button
+          className={styles.quickBtn + (localEnabled ? ' ' + styles.active : '')}
+          onClick={toggle}
+          disabled={!clientId || !connected || sending}
+        >
+          {localEnabled ? 'Désactiver' : 'Activer'}
+        </button>
+        <label className={styles.antilDay}>
+          <span className={styles.antilDayLabel}>Jour du traitement</span>
+          <select
+            className={styles.antilSelect}
+            value={localDay}
+            onChange={(e) => changeDay(Number(e.target.value))}
+            disabled={!clientId || !connected || sending}
+          >
+            {ANTIL_DAYS.map((label, i) => (
+              <option key={label} value={i + 1}>{label}</option>
+            ))}
+          </select>
+        </label>
+        {sending && <span className={styles.antilSending}>envoi…</span>}
+      </div>
+      {!localEnabled && (
+        <span className={styles.antilHint}>Choisir un jour active la protection.</span>
+      )}
+    </div>
+  )
+}
+
 export default function TempsPanel({ pollMs = 5000, clientId, connected, consignes = {}, profile }: Props) {
   const [products, setProducts] = useState<AldesProduct[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -176,6 +269,7 @@ export default function TempsPanel({ pollMs = 5000, clientId, connected, consign
   const QUICK_GROUPS = buildQuickGroups(profile)
   const showThermostats = profile?.ui?.show_thermostats !== false
   const showHotWater = profile?.ui?.show_hot_water !== false
+  const showAntil = profile?.type === 'pac'
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 15_000)
@@ -374,13 +468,11 @@ export default function TempsPanel({ pollMs = 5000, clientId, connected, consign
                   <span className={styles.statValue}>actif</span>
                 </div>
               )}
-              {p.indicator.antilegionelles && (
-                <div className={styles.stat + ' ' + styles.gel}>
-                  <span className={styles.statLabel}>Anti-légionelles</span>
-                  <span className={styles.statValue}>actif</span>
-                </div>
-              )}
             </div>
+
+            {showAntil && (
+              <AntilControls product={p} clientId={clientId} connected={connected} />
+            )}
 
             {showThermostats && (
               <>

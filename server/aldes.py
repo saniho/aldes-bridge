@@ -151,6 +151,17 @@ def _num(value, default=None):
         return default
 
 
+def _antil_day(value):
+    """Jour ISO (1..7) encode dans AntiL, ou None si inactif/invalide."""
+    try:
+        day = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not day.is_integer() or not 1 <= day <= 7:
+        return None
+    return int(day)
+
+
 def _derive_reference(telemetry, profile=None):
     """reference du product : la box possede de l'ECS (hot_water/water mode) ->
     AquaAIR, sinon TONE_AIR."""
@@ -253,6 +264,7 @@ def build_product(telemetry, connected, profile=None):
     temp_prefix = telemetry_field(profile, "zone_temp_prefix", "MT")
     temp, _, _ = zone_state(telemetry.get("%s0" % temp_prefix), None, profile)
     dt_field = telemetry_key_for(profile, "product.lastUpdatedDate", "dt")
+    antil_day = _antil_day(telemetry.get("AntiL"))
 
     return {
         "modem": telemetry.get(telemetry_key_for(profile, "product.modem", "modemid")) or "N/A",
@@ -274,7 +286,8 @@ def build_product(telemetry, connected, profile=None):
             "date_debut_vac": _epoch_to_iso(telemetry.get(telemetry_field(profile, "vacation_start_field", "Dvac"))),
             "date_fin_vac": _epoch_to_iso(telemetry.get(telemetry_field(profile, "vacation_end_field", "Fvac"))),
             "hors_gel": air_mode == "H",
-            "antilegionelles": str(telemetry.get("AntiL", "")) not in ("0", "", "null"),
+            "antilegionelles": antil_day is not None,
+            "antilegionelles_jour": antil_day,
             "settings": {
                 "people": people,
             },
