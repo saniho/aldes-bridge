@@ -133,7 +133,7 @@ class RawClient(threading.Thread):
                 sock.close()
             except Exception:
                 pass
-        self.state.session_down()
+        self.state.session_down("teardown session brute")
         clear_conn_ctx()
 
     # -- lecture d'un packet entrant ---

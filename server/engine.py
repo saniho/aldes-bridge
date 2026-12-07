@@ -190,15 +190,19 @@ class Engine(threading.Thread):
         session = self._sessions.register(handler)
         handler.session = session
         set_conn_ctx(session, addr[0])
+        reason = "fermeture de session"
         try:
             handler.run()
+        except Exception as exc:
+            reason = f"erreur: {exc}"
+            raise
         finally:
             clear_conn_ctx()
             # Seule la session encore courante pose session_down : une session
             # remplacee (stale) ne doit pas ecraser l'etat de la session vivante
             # (course a la deconnexion/reconnexion de la box).
             if self._sessions.release(handler):
-                self.state.session_down()
+                self.state.session_down(reason)
             try:
                 cs.close()
             except Exception:

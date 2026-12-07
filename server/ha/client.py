@@ -43,6 +43,9 @@ class HADiscoveryClient(threading.Thread):
     # Au-dela, la publication est autorisee meme sans plancher complet.
     ENERGY_SEED_TIMEOUT = 5.0
     ENERGY_KEYS = ("energy_ecs", "energy_heating_c", "energy_heating_h")
+    # Une reconnexion de la box est normale : ne signaler la perte du lien
+    # qu'apres ce delai, sans jamais rendre les entites HA indisponibles.
+    BOX_OFFLINE_DEBOUNCE = 180.0
 
     def __init__(self, state, host="127.0.0.1", port=1883, username=None, password=None, prefix="aldes", dry_run=True, zones_file=None):
         super().__init__(daemon=True, name="ha-discovery")
@@ -62,6 +65,9 @@ class HADiscoveryClient(threading.Thread):
         # Dernier jour anti-legionelles connu (1 = lundi). Conserve pour
         # reactiver la protection sur le meme jour apres un OFF.
         self._last_antil_day = 1
+        # Etat debounce du lien box, distinct de l'availability du bridge.
+        self._box_connected = False
+        self._box_offline_since = None
         # Etat du reseed energetique a partir des messages retenus du broker.
         self._energy_seen = set()
         self._energy_seeded = False
@@ -214,6 +220,9 @@ class HADiscoveryClient(threading.Thread):
                     if time.time() - last_ping >= self.KEEPALIVE / 2:
                         self._safe_send(mqtt.build_pingreq())
                         last_ping = time.time()
+                    _, box_changed = self._update_box_link()
+                    if box_changed:
+                        self._publish_health()
                     if time.time() - last_config_publish >= self.PUBLISH_INTERVAL:
                         self._publish_discovery()
                         self._publish_state()
@@ -572,11 +581,12 @@ class HADiscoveryClient(threading.Thread):
     def _publish_state(self):
         with self.state._lock:
             telemetry = dict(self.state.telemetry)
-            connected = self.state._connected
 
-        availability = "online" if connected else "offline"
+        # L'availability des entites reflete le bridge, pas la session TLS de
+        # la box. Une reconnexion de la PAC ne doit pas creer de trous HA ;
+        # le LWT couvre la perte du bridge -> broker.
         self._safe_send(mqtt.build_publish(
-            f"{self.prefix}/state/available", availability, qos=1, retain=True
+            f"{self.prefix}/state/available", "online", qos=1, retain=True
         ))
 
         self._publish_health()
@@ -593,20 +603,38 @@ class HADiscoveryClient(threading.Thread):
             return
         self._publish_telemetry_data(data, include_zone_aliases=True)
 
+    def _update_box_link(self):
+        """Etat du lien box, debounce a la perte uniquement.
+
+        Retourne (box_connected, changed). Une reconnexion repasse a true
+        immediatement ; une deconnexion n'est retenue qu'apres le delai.
+        """
+        with self.state._lock:
+            connected = self.state._connected
+        previous = self._box_connected
+        now = time.time()
+
+        if connected:
+            self._box_connected = True
+            self._box_offline_since = None
+        elif self._box_connected:
+            if self._box_offline_since is None:
+                self._box_offline_since = now
+            elif now - self._box_offline_since >= self.BOX_OFFLINE_DEBOUNCE:
+                self._box_connected = False
+                self._box_offline_since = None
+
+        return self._box_connected, self._box_connected != previous
+
     def _publish_health(self):
         with self.state._lock:
-            box_connected = self.state._connected
             start_time = self.state._start_time
 
+        box_connected, _ = self._update_box_link()
         mqtt_connected = self._sock is not None
         uptime = time.time() - start_time
 
-        if box_connected:
-            status = "ok"
-        elif mqtt_connected is False:
-            status = "degraded"
-        else:
-            status = "ok" if mqtt_connected is None else "degraded"
+        status = "ok" if box_connected else "degraded"
 
         self._safe_send(mqtt.build_publish(
             f"{self.prefix}/health/status", status, qos=1, retain=True
