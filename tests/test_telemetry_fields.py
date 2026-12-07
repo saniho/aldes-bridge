@@ -154,6 +154,16 @@ def test_build_product_vacation_fields_follow_profile():
     assert indicator["date_debut_vac"].startswith(iso_date(1796140800.0))
 
 
+def test_build_product_antil_day():
+    assert build_product({"AntiL": "5"}, True)["indicator"]["antilegionelles_jour"] == 5
+    assert build_product({"AntiL": "1"}, True)["indicator"]["antilegionelles_jour"] == 1
+    assert build_product({"AntiL": "7"}, True)["indicator"]["antilegionelles_jour"] == 7
+    assert build_product({"AntiL": "0"}, True)["indicator"]["antilegionelles_jour"] is None
+    assert build_product({"AntiL": ""}, True)["indicator"]["antilegionelles_jour"] is None
+    assert build_product({"AntiL": "9"}, True)["indicator"]["antilegionelles_jour"] is None
+    assert build_product({}, True)["indicator"]["antilegionelles_jour"] is None
+
+
 def test_build_thermostats_profile_prefixes_and_zone_count():
     thermostats = build_thermostats(CUSTOM_TELEMETRY, _custom_profile())
     assert [t["ThermostatId"] for t in thermostats] == ["0", "1", "2", "3"]

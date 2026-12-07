@@ -892,14 +892,62 @@ def test_build_discovery_config_has_antil_binary_sensor():
             payload = json.loads(payload_str)
             assert payload["name"] == "Protection anti-légionelles"
             assert payload["unique_id"] == "aldes_dev123_antil"
-            assert payload["state_topic"] == "aldes/state/sensor/AntiL"
-            assert payload["payload_on"] == "1"
-            assert payload["payload_off"] == "0"
+            assert payload["state_topic"] == "aldes/state/antil"
+            assert payload["payload_on"] == "on"
+            assert payload["payload_off"] == "off"
             assert payload["device_class"] == "running"
             assert payload["icon"] == "mdi:shield-check"
             assert "aldes_dev123" in payload["device"]["identifiers"]
             return
     pytest.fail("antil binary_sensor config non trouvée")
+
+
+def test_build_discovery_config_has_antil_switch():
+    configs = _build_discovery_config("dev123", load_profile("tone-aquaair"))
+    for topic, payload_str in configs:
+        if topic == "homeassistant/switch/antil/config":
+            payload = json.loads(payload_str)
+            assert payload["unique_id"] == "aldes_dev123_antil_enable"
+            assert payload["state_topic"] == "aldes/state/antil"
+            assert payload["command_topic"] == "aldes/set/antil"
+            assert payload["payload_on"] == "on"
+            assert payload["payload_off"] == "off"
+            assert payload["icon"] == "mdi:shield-check"
+            return
+    pytest.fail("antil switch config non trouvée")
+
+
+def test_build_discovery_config_has_antil_day_select():
+    configs = _build_discovery_config("dev123", load_profile("tone-aquaair"))
+    for topic, payload_str in configs:
+        if topic == "homeassistant/select/antil_day/config":
+            payload = json.loads(payload_str)
+            assert payload["unique_id"] == "aldes_dev123_antil_day"
+            assert payload["state_topic"] == "aldes/state/antil_day"
+            assert payload["command_topic"] == "aldes/set/antil_day"
+            assert payload["options"] == [
+                "Lundi", "Mardi", "Mercredi", "Jeudi",
+                "Vendredi", "Samedi", "Dimanche",
+            ]
+            assert payload["icon"] == "mdi:calendar-week"
+            return
+    pytest.fail("antil select config non trouvée")
+
+
+def test_build_discovery_vmc_has_no_antil_entities():
+    configs = _build_discovery_config("dev123", load_profile("inspirair-home-s"))
+    topics = [t for t, _ in configs]
+    assert not any("antil" in t for t in topics)
+
+
+def _antil_client(monkeypatch):
+    events = EventBus()
+    state = AppState("127.0.0.1", 8883, events)
+    state.profile = load_profile("tone-aquaair")
+    injected = []
+    state._ha_inject_hook = lambda topic, payload, qos: injected.append(json.loads(payload))
+    client = HADiscoveryClient(state, dry_run=False)
+    return client, injected, _spy_build_publish(monkeypatch)
 
 
 def test_publish_telemetry_antil_value():
@@ -920,12 +968,103 @@ def test_publish_telemetry_antil_value():
     data = {
         "UAM": "1",
         "UsC0": "21.0",
-        "AntiL": "1",
+        "AntiL": "5",
     }
     client._publish_telemetry_data(data)
 
     payloads = b"".join(published).decode("utf-8", errors="replace")
     assert "aldes/state/sensor/AntiL" in payloads
+    assert "aldes/state/antil" in payloads
+    assert "aldes/state/antil_day" in payloads
+    assert "Vendredi" in payloads
+    assert client._last_antil_day == 5
+
+
+def test_publish_telemetry_antil_derives_day(monkeypatch):
+    client, _, published = _antil_client(monkeypatch)
+
+    client._publish_telemetry_data({"AntiL": "5"})
+    assert ("aldes/state/sensor/AntiL", "5") in published
+    assert ("aldes/state/antil", "on") in published
+    assert ("aldes/state/antil_day", "Vendredi") in published
+
+    published.clear()
+    client._publish_telemetry_data({"AntiL": "0"})
+    assert ("aldes/state/sensor/AntiL", "0") in published
+    assert ("aldes/state/antil", "off") in published
+    assert ("aldes/state/antil_day", "Vendredi") in published
+
+
+@pytest.mark.parametrize("raw", ["", "null", "9", "abc"])
+def test_publish_telemetry_antil_inactive_values(monkeypatch, raw):
+    client, _, published = _antil_client(monkeypatch)
+    client._last_antil_day = 3
+
+    client._publish_telemetry_data({"AntiL": raw})
+
+    assert ("aldes/state/antil", "off") in published
+    assert ("aldes/state/antil_day", "Mercredi") in published
+    assert client._last_antil_day == 3
+
+
+def test_publish_telemetry_antil_absent(monkeypatch):
+    client, _, published = _antil_client(monkeypatch)
+
+    client._publish_telemetry_data({})
+
+    assert ("aldes/state/antil", "off") in published
+    assert ("aldes/state/antil_day", "Lundi") in published
+    assert not any(topic == "aldes/state/sensor/AntiL" for topic, _ in published)
+
+
+def test_antil_switch_off_then_on_restores_last_day(monkeypatch):
+    client, injected, published = _antil_client(monkeypatch)
+    client._last_antil_day = 5
+
+    client._handle_antil_command("OFF")
+    assert injected[-1] == {"id": 1, "jsonrpc": "2.0", "method": "antilegio", "params": ["0"]}
+    assert ("aldes/state/antil", "off") in published
+
+    published.clear()
+    client._handle_antil_command("ON")
+    assert injected[-1] == {"id": 1, "jsonrpc": "2.0", "method": "antilegio", "params": ["5"]}
+    assert ("aldes/state/antil", "on") in published
+    assert ("aldes/state/antil_day", "Vendredi") in published
+
+
+def test_antil_switch_on_defaults_to_monday(monkeypatch):
+    client, injected, published = _antil_client(monkeypatch)
+
+    client._handle_antil_command("ON")
+
+    assert injected == [
+        {"id": 1, "jsonrpc": "2.0", "method": "antilegio", "params": ["1"]}
+    ]
+    assert ("aldes/state/antil", "on") in published
+    assert ("aldes/state/antil_day", "Lundi") in published
+
+
+def test_antil_day_command_accepts_label_and_number(monkeypatch):
+    client, injected, published = _antil_client(monkeypatch)
+
+    client._handle_antil_day_command("Vendredi")
+    assert injected[-1]["params"] == ["5"]
+    assert ("aldes/state/antil", "on") in published
+    assert ("aldes/state/antil_day", "Vendredi") in published
+
+    client._handle_antil_day_command("3")
+    assert injected[-1]["params"] == ["3"]
+    assert ("aldes/state/antil_day", "Mercredi") in published
+
+
+@pytest.mark.parametrize("payload", ["Funday", "0", "8", ""])
+def test_antil_day_command_invalid_payload(monkeypatch, payload):
+    client, injected, published = _antil_client(monkeypatch)
+
+    client._handle_antil_day_command(payload)
+
+    assert injected == []
+    assert published == []
 
 
 # --- Tests des health sensors ---

@@ -253,6 +253,29 @@ Les zones avec `MT=0` et `UsC=0` sont automatiquement exclues pour éviter les e
 
 Les sensors sont rattachés au device "Aldes Bridge" dans HA et mis à jour à chaque télémétrie.
 
+## Anti-légionelles (HA et WebUI)
+
+La valeur de télémétrie `AntiL` encode **l'état et le jour** du traitement :
+`0` (ou vide / absent) = protection inactive, `1..7` = protection active avec le
+traitement programmé du lundi (`1`) au dimanche (`7`).
+
+| Entité / topic | Sens | Payload |
+|---|---|---|
+| `switch.pac_aldes_protection_anti_legionelles` | HA → bridge | `on` / `off` sur `aldes/set/antil` |
+| `select.pac_aldes_jour_traitement_anti_legionelles` | HA → bridge | `Lundi`…`Dimanche` sur `aldes/set/antil_day` |
+| `aldes/state/antil` | bridge → HA | `on` / `off` (dérivé) |
+| `aldes/state/antil_day` | bridge → HA | jour courant (dérivé) |
+| `aldes/state/sensor/AntiL` | bridge → HA | valeur brute `0..7` |
+
+Les deux commandes sont envoyées à la box avec la méthode `antilegio` et une valeur
+en chaîne (`"0"` ou `"1".."7"`). Un `OFF` mémorise le dernier jour actif ; le `ON`
+suivant le restaure (lundi par défaut). Comme l'état et le jour sont la même donnée
+côté box, **choisir un jour active la protection**. Le `binary_sensor` de lecture
+existant est conservé et repointé sur `aldes/state/antil`.
+
+La WebUI expose les mêmes réglages dans le panneau « infos aldes » : statut
+actif/inactif, bouton d'activation et sélection du jour.
+
 ## Démarrage
 
 ### Docker (déploiement)
@@ -466,7 +489,7 @@ Un profil décrit les modes, commandes et le mapping telemetrie d'un appareil sp
 
 | ID | Appareil | Type | Description |
 |---|---|---|---|
-| `tone-aquaair` | TONE AquaAIR | PAC air-air | Profil par défaut, 9 modes air, 3 modes eau, 5 commandes |
+| `tone-aquaair` | TONE AquaAIR | PAC air-air | Profil par défaut, 9 modes air, 3 modes eau, 8 commandes |
 | `inspirair-home-s` | InspirAIR Home S | VMC double flux | 5 modes (select HA), capteurs ventilation + diagnostics bruts |
 
 **API profils** :

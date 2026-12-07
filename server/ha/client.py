@@ -26,7 +26,7 @@ from .mode_mappings import (
     ALDES_WATER_TO_HA, HA_WATER_TO_ALDES,
     profile_code_for_label, profile_label_for_code,
 )
-from .discovery_config import build_discovery_config, detect_active_zones
+from .discovery_config import ANTIL_DAYS, build_discovery_config, detect_active_zones
 
 _log = logging.getLogger("aldes-ha-discovery")
 
@@ -59,6 +59,9 @@ class HADiscoveryClient(threading.Thread):
         self._pkt = 0
         self._device_id = "aldes_bridge"
         self._last_mode = None
+        # Dernier jour anti-legionelles connu (1 = lundi). Conserve pour
+        # reactiver la protection sur le meme jour apres un OFF.
+        self._last_antil_day = 1
         # Etat du reseed energetique a partir des messages retenus du broker.
         self._energy_seen = set()
         self._energy_seeded = False
@@ -158,6 +161,8 @@ class HADiscoveryClient(threading.Thread):
             (f"{self.prefix}/set/vacation_end", 1),
             (f"{self.prefix}/set/vacation_enable", 1),
             (f"{self.prefix}/set/people", 1),
+            (f"{self.prefix}/set/antil", 1),
+            (f"{self.prefix}/set/antil_day", 1),
             (f"{self.prefix}/set/vmc_mode", 1),
         ]
         for zi in range(int(telemetry_field(self._profile(), "zone_count", 10))):
@@ -278,6 +283,10 @@ class HADiscoveryClient(threading.Thread):
                 self._handle_vacation_enable_command(payload)
             elif topic == f"{self.prefix}/set/people":
                 self._handle_people_command(payload)
+            elif topic == f"{self.prefix}/set/antil":
+                self._handle_antil_command(payload)
+            elif topic == f"{self.prefix}/set/antil_day":
+                self._handle_antil_day_command(payload)
             elif topic == f"{self.prefix}/set/vmc_mode":
                 self._handle_vmc_mode_command(payload)
         except Exception as exc:
@@ -463,6 +472,63 @@ class HADiscoveryClient(threading.Thread):
             f"{self.prefix}/state/people", str(idx + 2), qos=1, retain=True
         ))
         _log.info("ha-discovery: people -> index %d (%d personnes)", idx, idx + 2)
+
+    def _handle_antil_command(self, payload):
+        enable = payload.strip().lower() in ("on", "1", "true")
+        day = self._last_antil_day if enable else 0
+        self._inject_aldes_command("antilegio", [str(day)])
+        self._publish_antil_state(str(day))
+        _log.info("ha-discovery: anti-legionelles %s (jour %d)",
+                  "activee" if enable else "desactivee", day)
+
+    def _handle_antil_day_command(self, payload):
+        day = self._antil_day_from_payload(payload)
+        if day is None:
+            _log.warning("ha-discovery: jour anti-legionelles inconnu: %s", payload)
+            return
+        self._last_antil_day = day
+        self._inject_aldes_command("antilegio", [str(day)])
+        self._publish_antil_state(str(day))
+        _log.info("ha-discovery: anti-legionelles jour -> %s (%d)", ANTIL_DAYS[day - 1], day)
+
+    def _antil_day_from_payload(self, payload):
+        text = str(payload).strip()
+        if text.isdigit():
+            day = int(text)
+            return day if 1 <= day <= 7 else None
+        lowered = text.lower()
+        for index, label in enumerate(ANTIL_DAYS, start=1):
+            if label.lower() == lowered:
+                return index
+        return None
+
+    def _publish_antil_state(self, raw):
+        text = "" if raw is None else str(raw).strip()
+        if text in ("", "null", "none"):
+            value = 0
+        else:
+            number = safe_float(text)
+            value = int(number) if number is not None and number.is_integer() else -1
+
+        active = 1 <= value <= 7
+        if active:
+            self._last_antil_day = value
+        elif value not in (0, -1):
+            _log.warning("ha-discovery: valeur AntiL hors plage: %s", raw)
+        elif value == -1:
+            _log.warning("ha-discovery: valeur AntiL non numerique: %s", raw)
+
+        if raw is not None:
+            self._safe_send(mqtt.build_publish(
+                f"{self.prefix}/state/sensor/AntiL", text or "0", qos=1, retain=True
+            ))
+        self._safe_send(mqtt.build_publish(
+            f"{self.prefix}/state/antil", "on" if active else "off", qos=1, retain=True
+        ))
+        self._safe_send(mqtt.build_publish(
+            f"{self.prefix}/state/antil_day",
+            ANTIL_DAYS[self._last_antil_day - 1], qos=1, retain=True
+        ))
 
     def _inject_aldes_command(self, method, params):
         body = {
@@ -680,12 +746,7 @@ class HADiscoveryClient(threading.Thread):
                 f"{self.prefix}/state/sensor/TBHa", f"{tbh:.1f}", qos=1, retain=True
             ))
 
-        anti_l = data.get("AntiL")
-        if anti_l is not None:
-            antil_state = "1" if str(anti_l) not in ("0", "", "null") else "0"
-            self._safe_send(mqtt.build_publish(
-                f"{self.prefix}/state/sensor/AntiL", antil_state, qos=1, retain=True
-            ))
+        self._publish_antil_state(data.get("AntiL"))
 
         for aldes_key in ("RVeI", "Dno", "Dma", "Dint", "DLN", "DPLe", "DmCO"):
             val = safe_float(data.get(aldes_key))

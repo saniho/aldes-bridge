@@ -100,6 +100,7 @@ export interface AldesIndicator {
   date_fin_vac: string | null
   hors_gel: boolean
   antilegionelles?: boolean
+  antilegionelles_jour?: number | null
   settings?: { people?: number | null }
   thermostats: AldesThermostat[]
   ventilation?: VentilationData | null
