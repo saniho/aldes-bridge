@@ -617,20 +617,24 @@ class AppState:
             self._topics = set()
             self._last_error = None
             self._box_since = time.time()
+        _log.info("session box ouverte: %s", client_id)
         self.events.publish({
             "kind": "status", "connected": True, "client_id": client_id, "ts": iso(),
         })
         if self.history is not None:
             self.history.record_status("box", True)
 
-    def session_down(self):
+    def session_down(self, reason=None):
         with self._lock:
+            client_id = self._client_id
             self._connected = False
             self._client_id = None
             self._topics = set()
             self._box_since = None
+        _log.info("session box fermee: %s (client_id=%s)", reason or "cause inconnue", client_id)
         self.events.publish({
-            "kind": "status", "connected": False, "client_id": None, "ts": iso(),
+            "kind": "status", "connected": False, "client_id": None,
+            "reason": reason, "ts": iso(),
         })
         if self.history is not None:
             self.history.record_status("box", False)

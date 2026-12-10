@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests locaux du moteur (modes bridge & proxy) avec de faux pairs MQTT/TLS."""
+import logging
 import socket
 import ssl
 import sys
@@ -19,6 +20,18 @@ from server.mqtt import (
 from server.tls import client_context, server_context
 
 BOX_CN = "aldesiotsuite.azure-devices.net"
+
+
+def test_session_down_logs_reason(caplog):
+    state = AppState("127.0.0.1", 8883, EventBus())
+    state.session_up("BOX123")
+
+    with caplog.at_level(logging.INFO, logger="aldes-appstate"):
+        state.session_down("erreur socket")
+
+    assert "session box fermee" in caplog.text
+    assert "erreur socket" in caplog.text
+    assert "BOX123" in caplog.text
 
 
 def box_socket(port, tries=40):

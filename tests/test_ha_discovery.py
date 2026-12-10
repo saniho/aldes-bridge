@@ -1206,6 +1206,67 @@ def test_publish_health_no_socket():
     client._publish_health()
 
 
+def _health_client(monkeypatch):
+    state = AppState("127.0.0.1", 8883, EventBus())
+    client = HADiscoveryClient(state)
+    return client, _spy_build_publish(monkeypatch)
+
+
+def test_availability_stays_online_when_box_session_ends(monkeypatch):
+    client, published = _health_client(monkeypatch)
+    client.state._connected = False
+
+    client._publish_state()
+
+    assert ("aldes/state/available", "online") in published
+    assert ("aldes/health/box_connected", "false") in published
+
+
+def test_box_connected_debounced_on_disconnect(monkeypatch):
+    client, published = _health_client(monkeypatch)
+    client.state._connected = True
+
+    client._publish_health()
+    assert ("aldes/health/box_connected", "true") in published
+    assert ("aldes/health/status", "ok") in published
+
+    published.clear()
+    client.state._connected = False
+    client._publish_health()
+    assert ("aldes/health/box_connected", "true") in published
+    assert ("aldes/health/status", "ok") in published
+
+    client._box_offline_since = time.time() - client.BOX_OFFLINE_DEBOUNCE - 1
+    published.clear()
+    client._publish_health()
+    assert ("aldes/health/box_connected", "false") in published
+    assert ("aldes/health/status", "degraded") in published
+
+
+def test_box_connected_reconnects_immediately(monkeypatch):
+    client, published = _health_client(monkeypatch)
+    client.state._connected = True
+    client._publish_health()
+    client.state._connected = False
+    client._box_offline_since = time.time() - client.BOX_OFFLINE_DEBOUNCE - 1
+    client._publish_health()
+
+    published.clear()
+    client.state._connected = True
+    client._publish_health()
+    assert ("aldes/health/box_connected", "true") in published
+    assert client._box_offline_since is None
+
+
+def test_box_connected_stays_false_if_never_seen(monkeypatch):
+    client, published = _health_client(monkeypatch)
+    client._box_offline_since = time.time() - client.BOX_OFFLINE_DEBOUNCE - 1
+
+    client._publish_health()
+
+    assert ("aldes/health/box_connected", "false") in published
+
+
 def test_health_status_logic_box_connected():
     """Box connecte -> status = ok"""
     events = EventBus()

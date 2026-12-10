@@ -238,6 +238,19 @@ Les valeurs sentinelles (≤ -40 °C) des capteurs non connectés sont automatiq
 
 **API** : `GET /api/config` retourne `health` dans le snapshot avec les clés santé.
 
+### Disponibilité dans Home Assistant
+
+`aldes/state/available` reflète le **bridge**, pas la session de la box : il reste
+`online` tant que le bridge et sa connexion au broker fonctionnent. Le LWT publie
+`offline` si le bridge tombe. Une reconnexion de la PAC ne rend donc plus les
+entités `unavailable`.
+
+Le lien avec la box est exposé séparément par
+`binary_sensor.aldes_box_connected` (`aldes/health/box_connected`) : il passe à
+`off` après 3 minutes sans session box, et revient à `on` dès la reconnexion.
+`aldes/health/status` passe `degraded` en même temps. Les logs du bridge
+indiquent la cause de chaque fermeture de session.
+
 ## Températures de zones (sensors HA)
 
 Lorsque l'option `ha_zone_sensors` est activée (via le panneau Configuration ou `config.yaml`),
