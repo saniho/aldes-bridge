@@ -26,6 +26,7 @@ export interface Config {
   history_days?: number | null
   profile?: DeviceProfile | null
   health?: HealthData | null
+  zone_names?: Record<string, string>
 }
 
 export interface MsgEvent {

@@ -168,6 +168,19 @@ export async function setProfile(profileId: string): Promise<import('./types').D
   ).then((r) => r.profile)
 }
 
+export async function setZoneName(
+  zone: string,
+  name: string
+): Promise<Record<string, string>> {
+  return json<{ zone_names: Record<string, string> }>(
+    await fetch(`api/zones/${encodeURIComponent(zone)}/name`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name })
+    })
+  ).then((r) => r.zone_names)
+}
+
 export async function getAppConfig(): Promise<import('./types').AppConfig> {
   return json<{ settings: import('./types').AppConfig }>(
     await fetch('api/settings')

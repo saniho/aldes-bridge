@@ -401,6 +401,59 @@ def test_api_settings_purge_triggered():
         os.unlink(cfg_path)
 
 
+# --- /api/zones/{zone}/name ---
+
+def test_api_zone_name_set_update_delete():
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
+        cfg_path = f.name
+    try:
+        from server.config import ConfigStore
+        config = ConfigStore(cfg_path)
+        state = AppState("h", 8883, EventBus(), config=config)
+        port, _, _ = _start_web(state)
+        r = _req(port, "/api/zones/0/name", "PUT", {"name": "  Salon  "})
+        assert r["zone_names"] == {"0": "Salon"}
+        r = _req(port, "/api/zones/0/name", "PUT", {"name": "Séjour"})
+        assert r["zone_names"] == {"0": "Séjour"}
+        r = _req(port, "/api/zones/0/name", "PUT", {"name": ""})
+        assert r["zone_names"] == {}
+    finally:
+        os.unlink(cfg_path)
+
+
+def test_api_zone_name_invalid_zone_returns_400():
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
+        cfg_path = f.name
+    try:
+        from server.config import ConfigStore
+        config = ConfigStore(cfg_path)
+        state = AppState("h", 8883, EventBus(), config=config)
+        port, _, _ = _start_web(state)
+        for zone in ("10", "abc", "-1"):
+            try:
+                _req(port, f"/api/zones/{zone}/name", "PUT", {"name": "Salon"})
+                raise AssertionError(f"zone {zone} acceptee a tort")
+            except urllib.error.HTTPError as e:
+                assert e.code == 400
+    finally:
+        os.unlink(cfg_path)
+
+
+def test_api_config_exposes_zone_names():
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
+        cfg_path = f.name
+    try:
+        from server.config import ConfigStore
+        config = ConfigStore(cfg_path)
+        config.set_zone_name("3", "Bureau")
+        state = AppState("h", 8883, EventBus(), config=config)
+        port, _, _ = _start_web(state)
+        cfg = _req(port, "/api/config")
+        assert cfg["zone_names"] == {"3": "Bureau"}
+    finally:
+        os.unlink(cfg_path)
+
+
 # --- /api/diagnostic ---
 
 def test_api_diagnostic_uses_configured_mqtt_port():

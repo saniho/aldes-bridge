@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { getProducts, sendCommand, requestConsigne } from '../api'
 import type { AldesProduct, DeviceMode, DeviceProfile, VentilationData } from '../types'
 import { fmtParis } from '../parisTime'
+import { zoneLabel, type ZoneNames } from '../zoneNames'
+import ZoneNameEditor from './ZoneNameEditor'
 import styles from './TempsPanel.module.css'
 
 interface Props {
@@ -10,6 +12,8 @@ interface Props {
   connected?: boolean
   consignes?: Record<string, { requested: number; confirmed: boolean; attempts?: number; ts?: string }>
   profile?: DeviceProfile | null
+  zoneNames?: ZoneNames
+  onZoneSaved?: (names: Record<string, string>) => void
 }
 
 function buildAirLabel(profile: DeviceProfile | null | undefined): Record<string, string> {
@@ -257,7 +261,7 @@ function AntilControls({ product, clientId, connected }: AntilProps) {
   )
 }
 
-export default function TempsPanel({ pollMs = 5000, clientId, connected, consignes = {}, profile }: Props) {
+export default function TempsPanel({ pollMs = 5000, clientId, connected, consignes = {}, profile, zoneNames, onZoneSaved }: Props) {
   const [products, setProducts] = useState<AldesProduct[]>([])
   const [error, setError] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
@@ -498,7 +502,19 @@ export default function TempsPanel({ pollMs = 5000, clientId, connected, consign
                       const isPending = entry !== undefined && !entry.confirmed
                       return (
                         <tr key={t.ThermostatId}>
-                          <td className={styles.zone}>{t.Name}</td>
+                          <td className={styles.zone}>
+                            <div className={styles.zoneCell}>
+                              <span className={styles.zoneLabel}>
+                                {zoneLabel(t.ThermostatId, zoneNames)}
+                              </span>
+                              <ZoneNameEditor
+                                zone={String(t.ThermostatId)}
+                                name={zoneNames?.[String(t.ThermostatId)] ?? ''}
+                                placeholder={zoneLabel(t.ThermostatId, null)}
+                                onSaved={onZoneSaved}
+                              />
+                            </div>
+                          </td>
                           <td className={styles.reel}>{fmtDeg(t.CurrentTemperature)}</td>
                           <td className={styles.consigne}>
                             <div className={styles.consigneRow}>

@@ -80,6 +80,7 @@ class ConfigSnapshot(BaseModel):
     history_days: int | None = None
     profile: dict | None = None
     health: HealthData | None = None
+    zone_names: dict[str, str] = {}
 
 
 class StateSnapshot(BaseModel):
@@ -122,6 +123,10 @@ class DisconnectResult(BaseModel):
 
 class ProfileBody(BaseModel):
     profile_id: str
+
+
+class ZoneNameBody(BaseModel):
+    name: str = ""
 
 
 class SettingsBody(BaseModel):

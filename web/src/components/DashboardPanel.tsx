@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { getProducts, sendCommand } from '../api'
-import type { AldesProduct, AldesThermostat, Config, DeviceMode, DeviceProfile, HealthData } from '../types'
+import type { AldesProduct, Config, DeviceMode, DeviceProfile, HealthData } from '../types'
+import { zoneLabel, type ZoneNames } from '../zoneNames'
+import ZoneNameEditor from './ZoneNameEditor'
 import styles from './DashboardPanel.module.css'
 
 interface Props {
@@ -8,6 +10,8 @@ interface Props {
   connected?: boolean
   health?: HealthData | null
   profile?: DeviceProfile | null
+  zoneNames?: ZoneNames
+  onZoneSaved?: (names: Record<string, string>) => void
 }
 
 /* ── helpers ── */
@@ -72,11 +76,6 @@ function tempClass(v: number | null | undefined): string {
   return styles.hot
 }
 
-function zoneName(t: AldesThermostat, i: number): string {
-  if (t.Name && t.Name !== t.ThermostatId) return t.Name
-  return `Zone ${i + 1}`
-}
-
 function fmtDur(since: number | null | undefined, now: number): string {
   if (!since) return '—'
   const s = Math.max(0, Math.floor(now / 1000 - since))
@@ -97,7 +96,7 @@ function fmtTime(ts: string | null | undefined): string {
 
 /* ── component ── */
 
-export default function DashboardPanel({ config, connected, health, profile }: Props) {
+export default function DashboardPanel({ config, connected, health, profile, zoneNames, onZoneSaved }: Props) {
   const [products, setProducts] = useState<AldesProduct[]>([])
   const [now, setNow] = useState(() => Date.now())
   const [sysOpen, setSysOpen] = useState(false)
@@ -246,14 +245,26 @@ export default function DashboardPanel({ config, connected, health, profile }: P
         <div className={styles.section}>
           <div className={styles.sectionTitle}>Zones climatisées</div>
           <div className={styles.zoneGrid}>
-            {zones.map((z, i) => (
-              <div key={z.ThermostatId || i} className={styles.zoneCell}>
-                <span className={styles.zoneName}>{zoneName(z, i)}</span>
-                <span className={styles.zoneTemp + ' ' + tempClass(z.CurrentTemperature)}>
-                  {deg(z.CurrentTemperature)}°
-                </span>
-              </div>
-            ))}
+            {zones.map((z, i) => {
+              const zoneId = String(z.ThermostatId || i)
+              const customName = zoneNames?.[zoneId] ?? ''
+              return (
+                <div key={zoneId} className={styles.zoneCell}>
+                  <div className={styles.zoneHead}>
+                    <span className={styles.zoneName}>{zoneLabel(zoneId, zoneNames)}</span>
+                    <ZoneNameEditor
+                      zone={zoneId}
+                      name={customName}
+                      placeholder={zoneLabel(zoneId, null)}
+                      onSaved={onZoneSaved}
+                    />
+                  </div>
+                  <span className={styles.zoneTemp + ' ' + tempClass(z.CurrentTemperature)}>
+                    {deg(z.CurrentTemperature)}°
+                  </span>
+                </div>
+              )
+            })}
             {zones.length > 1 && avgTemp != null && (
               <div className={styles.zoneCell + ' ' + styles.zoneAvg}>
                 <span className={styles.zoneName}>Moyenne</span>
@@ -329,7 +340,7 @@ export default function DashboardPanel({ config, connected, health, profile }: P
           <div className={styles.consigneList}>
             {pendingConsignes.map(([zone, c]) => (
               <div key={zone} className={styles.consigneRow}>
-                <span className={styles.consigneZone}>Zone {zone}</span>
+                <span className={styles.consigneZone}>{zoneLabel(zone, zoneNames)}</span>
                 <span className={styles.consigneVal}>{c.requested.toFixed(1)}°C</span>
                 <span className={styles.consigneStatus}>
                   {c.confirmed ? 'Confirmée' : `En attente${c.attempts && c.attempts > 0 ? ` (essai ${c.attempts})` : ''}`}

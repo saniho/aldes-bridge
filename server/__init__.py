@@ -1,3 +1,3 @@
 """Aldes Bridge - serveur (moteur MQTT + API web)."""
 
-__version__ = "0.24.2"
+__version__ = "0.25.0-beta1"

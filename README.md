@@ -461,6 +461,7 @@ sudo docker compose up -d --build
 | PUT | `/api/profile` | `{"profile_id":"tone-aquaair"}` — change le profil à la volée |
 | GET | `/api/settings` | paramètres (rétention historique, taille max logs) |
 | PUT | `/api/settings` | `{"history_retention_days":30, "log_retention_max_bytes":...}` — met à jour |
+| PUT | `/api/zones/{zone}/name` | `{"name":"Salon"}` — nom local de la zone (0..9, vide = « Zone N ») |
 | GET | `/` | SPA (frontend construit) |
 
 La WebUI a trois onglets : **📊 vue d'ensemble** (dashboard synthèse), **🌊 flux** (trames MQTT en temps réel / historique) et **🌡 températures**
@@ -484,6 +485,18 @@ Le panneau **Dashboard** affiche les informations essentielles de la PAC en un s
 | Système | Infos collapsibles : durée box/Azure, mode, version |
 
 Données mises à jour via polling SSE existant. Mode sombre/clair supporté.
+
+### Renommer une zone
+
+Un crayon sur chaque zone active permet de la renommer directement dans la
+WebUI : cartes « Zones climatisées » du dashboard et tableau « Thermostats » de
+l'onglet « infos aldes ». Le nom est enregistré localement dans
+`logs/config.json` (`zone_names`) ; il ne modifie ni la box, ni le cloud Aldes,
+ni les topics MQTT, la discovery HA ou les entités existantes.
+
+- 40 caractères maximum ; un nom vide rétablit le libellé « Zone N ».
+- `Entrée` ou ✓ valide, `Échap` ou ✕ annule.
+- Seules les zones actives (présentes dans la télémétrie) sont renommables.
 
 ### Rejeu de l'API Aldes (pour l'intégration Home Assistant « saniho-ha »)
 
