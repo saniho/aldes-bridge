@@ -269,8 +269,13 @@ Les sensors sont rattachés au device "Aldes Bridge" dans HA et mis à jour à c
 ## Anti-légionelles (HA et WebUI)
 
 La valeur de télémétrie `AntiL` encode **l'état et le jour** du traitement :
-`0` (ou vide / absent) = protection inactive, `1..7` = protection active avec le
+`0` (ou vide) = protection inactive, `1..7` = protection active avec le
 traitement programmé du lundi (`1`) au dimanche (`7`).
+
+Une trame qui ne contient pas `AntiL` n'est pas interprétée comme une
+désactivation : le bridge conserve le dernier état connu et ne publie rien. Les
+trames courantes ne transportent que les champs modifiés, sans cette règle le
+`switch` HA clignoterait à chaque message partiel.
 
 | Entité / topic | Sens | Payload |
 |---|---|---|
