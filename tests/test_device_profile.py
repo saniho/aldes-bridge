@@ -401,6 +401,18 @@ def test_config_store_unknown_key():
     finally:
         os.unlink(path)
 
+def test_config_store_zone_names_persistence():
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
+        path = f.name
+    try:
+        cfg = ConfigStore(path)
+        cfg.set_zone_name("0", "Salon")
+        assert ConfigStore(path).get("zone_names") == {"0": "Salon"}
+        cfg.set_zone_name("0", "")
+        assert ConfigStore(path).get("zone_names") == {}
+    finally:
+        os.unlink(path)
+
 def test_config_store_helpers():
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
         path = f.name

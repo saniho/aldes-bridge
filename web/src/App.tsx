@@ -134,7 +134,8 @@ export default function App() {
           ui_version: cfg.ui_version ?? 'dev',
           history_days: cfg.history_days ?? null,
           profile: cfg.profile ?? null,
-          health: cfg.health ?? null
+          health: cfg.health ?? null,
+          zone_names: cfg.zone_names ?? {}
         })
         if (cfg.consignes) setConsignes(mergeConsignes(cfg.consignes))
       } catch {
@@ -214,6 +215,10 @@ const { messages, lastSnapshot } = useMemo(() => {
       alert(`changement de mode impossible : ${(e as Error).message}`)
     }
   }, [config?.mode])
+
+  const onZoneSaved = useCallback((names: Record<string, string>) => {
+    setConfig((c) => (c ? { ...c, zone_names: names } : c))
+  }, [])
 
   const onDisconnect = useCallback(async () => {
     if (!window.confirm('Déconnecter la box ?\n\nToute connexion en cours sera coupée.')) return
@@ -388,6 +393,8 @@ const { messages, lastSnapshot } = useMemo(() => {
               connected={config?.connected ?? false}
               health={config?.health ?? null}
               profile={config?.profile ?? null}
+              zoneNames={config?.zone_names}
+              onZoneSaved={onZoneSaved}
             />
           </div>
         )}
@@ -398,6 +405,8 @@ const { messages, lastSnapshot } = useMemo(() => {
               connected={config?.connected ?? false}
               consignes={consignes}
               profile={config?.profile ?? null}
+              zoneNames={config?.zone_names}
+              onZoneSaved={onZoneSaved}
             />
           </div>
         )}

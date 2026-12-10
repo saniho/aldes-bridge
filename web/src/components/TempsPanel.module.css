@@ -310,6 +310,20 @@
   color: var(--text);
 }
 
+.zoneCell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.zoneLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
 .reel {
   color: var(--in);
 }

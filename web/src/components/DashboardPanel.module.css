@@ -204,6 +204,15 @@
   border: 1px solid var(--border);
 }
 
+.zoneHead {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+}
+
 .zoneName {
   font-size: 10px;
   color: var(--text-soft);
@@ -213,6 +222,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
   max-width: 100%;
 }
 

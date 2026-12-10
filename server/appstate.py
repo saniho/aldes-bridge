@@ -768,7 +768,10 @@ class AppState:
                 "ui_version": self.ui_version,
                 "history_days": self.history.retention_days if self.history is not None else None,
                 "health": self._extract_health(),
+                "zone_names": {},
             }
+            if self.config is not None:
+                snap["zone_names"] = dict(self.config.get("zone_names") or {})
             if self.profile is not None:
                 snap["profile"] = self.profile.to_dict()
             return snap

@@ -1,0 +1,75 @@
+.pencil {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.pencil:hover,
+.pencil:focus-visible {
+  color: var(--out);
+  background: var(--bg-card);
+}
+
+.editor {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.input {
+  min-width: 0;
+  width: 110px;
+  padding: 2px 6px;
+  border: 1px solid var(--out);
+  border-radius: 6px;
+  background: var(--bg-node);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--bg-node);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ok:hover:not(:disabled) {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.cancel:hover:not(:disabled) {
+  border-color: #ef4444;
+  color: #ef4444;
+}
+
+.error {
+  flex-basis: 100%;
+  color: #ef4444;
+  font-size: 11px;
+}

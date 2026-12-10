@@ -7,12 +7,15 @@ import json
 import os
 import threading
 
+from .zone_names import ZONE_KEYS, normalize_zone_name, normalize_zone_names
+
 DEFAULTS = {
     "history_retention_days": 90,
     "raw_retention_days": 7,
     "log_retention_max_bytes": 25 * 1024 * 1024,
     "ha_mqtt_dry_run": False,
     "ha_zone_sensors": False,
+    "zone_names": {},
 }
 
 RANGES = {
@@ -48,8 +51,11 @@ class ConfigStore:
     def _load(self):
         stored = _read_json(self._path)
         for k, v in stored.items():
-            if k in DEFAULTS:
-                self._data[k] = v
+            if k not in DEFAULTS:
+                continue
+            if k == "zone_names":
+                v = normalize_zone_names(v)
+            self._data[k] = v
 
     def get(self, key=None):
         with self._lock:
@@ -62,12 +68,30 @@ class ConfigStore:
             for k, v in updates.items():
                 if k not in DEFAULTS:
                     continue
+                if k == "zone_names":
+                    v = normalize_zone_names(v)
                 lo, hi = RANGES.get(k, (None, None))
                 if isinstance(v, (int, float)) and lo is not None:
                     v = type(DEFAULTS[k])(max(lo, min(hi, v)))
                 self._data[k] = v
             self._save()
         return dict(self._data)
+
+    def set_zone_name(self, zone, name):
+        """Ajoute, remplace ou supprime (nom vide) le nom d'une zone."""
+        zone = str(zone).strip()
+        if zone not in ZONE_KEYS:
+            raise ValueError("zone invalide: %r" % zone)
+        cleaned = normalize_zone_name(name)
+        with self._lock:
+            names = normalize_zone_names(self._data.get("zone_names"))
+            if cleaned:
+                names[zone] = cleaned
+            else:
+                names.pop(zone, None)
+            self._data["zone_names"] = names
+            self._save()
+            return dict(names)
 
     def _save(self):
         _atomic_write(self._path, self._data)

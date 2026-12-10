@@ -5,8 +5,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from ..utils import iso
+from ..zone_names import ZONE_KEYS
 from . import get_state
-from .schemas import SettingsBody
+from .schemas import SettingsBody, ZoneNameBody
 
 _log = logging.getLogger("aldes-api")
 
@@ -43,3 +44,19 @@ def api_settings_set(request: Request, body: SettingsBody):
         if ha_client is not None:
             _log.info("ha-discovery: ha_zone_sensors=%s (toggle UI)", updates["ha_zone_sensors"])
     return {"settings": st.config.get()}
+
+
+@router.put("/zones/{zone}/name")
+def api_zone_name(request: Request, zone: str, body: ZoneNameBody):
+    """Renomme une zone cote WebUI uniquement (aucun effet box/HA/MQTT)."""
+    st = get_state(request)
+    if zone not in ZONE_KEYS:
+        return JSONResponse(status_code=400, content={"error": "zone invalide"})
+    if st.config is None:
+        return JSONResponse(status_code=500, content={"error": "config non initialisee"})
+    names = st.config.set_zone_name(zone, body.name)
+    st.events.publish({
+        "kind": "status", "ts": iso(),
+        "note": f"zone {zone} renommee" if names.get(zone) else f"nom de zone {zone} reinitialise",
+    })
+    return {"zone_names": names}
