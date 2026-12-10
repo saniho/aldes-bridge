@@ -22,6 +22,12 @@ from .routers import core, history, aldes_compat, profiles, settings, ha, diagno
 
 _log = logging.getLogger("aldes-api")
 
+# index.html pointe vers le bundle hashe du build courant : il doit etre
+# revalide a chaque chargement, sinon le navigateur peut servir l'ancien HTML
+# (et son ancien bundle) apres une mise a jour de l'add-on. Les assets, eux,
+# sont hashes et restent caches normalement.
+_NO_CACHE_INDEX = {"Cache-Control": "no-cache, must-revalidate"}
+
 
 def create_app(state, engine, web_dir):
     app = FastAPI(title="Aldes Bridge", docs_url=None, redoc_url=None)
@@ -84,7 +90,7 @@ def create_app(state, engine, web_dir):
     def spa_index():
         idx = _build_index()
         if os.path.isfile(idx):
-            return FileResponse(idx)
+            return FileResponse(idx, headers=_NO_CACHE_INDEX)
         return JSONResponse({"msg": "frontend non construit", "build": "cd web && npm run build"})
 
     @app.get("/favicon.ico")
@@ -102,7 +108,7 @@ def create_app(state, engine, web_dir):
             return FileResponse(full)
         idx = _build_index()
         if os.path.isfile(idx):
-            return FileResponse(idx)
+            return FileResponse(idx, headers=_NO_CACHE_INDEX)
         return JSONResponse({"error": "not found"}, status_code=404)
 
     return app

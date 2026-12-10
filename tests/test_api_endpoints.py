@@ -46,11 +46,11 @@ def _allocate_free_port():
         return s.getsockname()[1]
 
 
-def _start_web(state, engine=None):
+def _start_web(state, engine=None, web_dir="/nonexistent"):
     import uvicorn
     from server.api import create_app
     engine = engine or _StubEngine()
-    app = create_app(state, engine, "/nonexistent")
+    app = create_app(state, engine, web_dir)
     for _ in range(20):
         port = _allocate_free_port()
         cfg = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
@@ -267,6 +267,36 @@ def test_api_unknown_endpoint_returns_404():
 
 
 # --- SPA fallback ---
+
+def test_spa_index_is_not_cached(tmp_path):
+    (tmp_path / "index.html").write_text("<!doctype html><html></html>", encoding="utf-8")
+    state = AppState("h", 8883, EventBus())
+    port, _, _ = _start_web(state, web_dir=str(tmp_path))
+    resp = _req_raw(port, "/")
+    assert resp.status == 200
+    assert resp.headers.get("Cache-Control") == "no-cache, must-revalidate"
+
+
+def test_spa_fallback_index_is_not_cached(tmp_path):
+    (tmp_path / "index.html").write_text("<!doctype html><html></html>", encoding="utf-8")
+    state = AppState("h", 8883, EventBus())
+    port, _, _ = _start_web(state, web_dir=str(tmp_path))
+    resp = _req_raw(port, "/une/route/spa")
+    assert resp.status == 200
+    assert resp.headers.get("Cache-Control") == "no-cache, must-revalidate"
+
+
+def test_spa_static_asset_keeps_default_cache(tmp_path):
+    (tmp_path / "index.html").write_text("<!doctype html><html></html>", encoding="utf-8")
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "index-abc123.js").write_text("console.log(1)", encoding="utf-8")
+    state = AppState("h", 8883, EventBus())
+    port, _, _ = _start_web(state, web_dir=str(tmp_path))
+    resp = _req_raw(port, "/assets/index-abc123.js")
+    assert resp.status == 200
+    assert resp.headers.get("Cache-Control") != "no-cache, must-revalidate"
+
 
 def test_spa_fallback_returns_index():
     state = AppState("h", 8883, EventBus())
