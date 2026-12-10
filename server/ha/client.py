@@ -512,7 +512,10 @@ class HADiscoveryClient(threading.Thread):
         return None
 
     def _publish_antil_state(self, raw):
-        text = "" if raw is None else str(raw).strip()
+        # None = information absente, pas une desactivation : ne rien publier.
+        if raw is None:
+            return
+        text = str(raw).strip()
         if text in ("", "null", "none"):
             value = 0
         else:
@@ -527,10 +530,9 @@ class HADiscoveryClient(threading.Thread):
         elif value == -1:
             _log.warning("ha-discovery: valeur AntiL non numerique: %s", raw)
 
-        if raw is not None:
-            self._safe_send(mqtt.build_publish(
-                f"{self.prefix}/state/sensor/AntiL", text or "0", qos=1, retain=True
-            ))
+        self._safe_send(mqtt.build_publish(
+            f"{self.prefix}/state/sensor/AntiL", text or "0", qos=1, retain=True
+        ))
         self._safe_send(mqtt.build_publish(
             f"{self.prefix}/state/antil", "on" if active else "off", qos=1, retain=True
         ))
@@ -774,7 +776,10 @@ class HADiscoveryClient(threading.Thread):
                 f"{self.prefix}/state/sensor/TBHa", f"{tbh:.1f}", qos=1, retain=True
             ))
 
-        self._publish_antil_state(data.get("AntiL"))
+        # Une trame ne transporte que les champs qui ont bouge : sans AntiL,
+        # conserver le dernier etat connu plutot que publier un OFF parasite.
+        if "AntiL" in data:
+            self._publish_antil_state(data["AntiL"])
 
         for aldes_key in ("RVeI", "Dno", "Dma", "Dint", "DLN", "DPLe", "DmCO"):
             val = safe_float(data.get(aldes_key))

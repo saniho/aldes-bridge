@@ -1012,9 +1012,30 @@ def test_publish_telemetry_antil_absent(monkeypatch):
 
     client._publish_telemetry_data({})
 
-    assert ("aldes/state/antil", "off") in published
-    assert ("aldes/state/antil_day", "Lundi") in published
+    assert not any(topic.startswith("aldes/state/antil") for topic, _ in published)
     assert not any(topic == "aldes/state/sensor/AntiL" for topic, _ in published)
+
+
+def test_publish_telemetry_antil_absent_keeps_last_state(monkeypatch):
+    client, _, published = _antil_client(monkeypatch)
+
+    client._publish_telemetry_data({"AntiL": "5"})
+    published.clear()
+
+    client._publish_telemetry_data({"UAM": "1", "UsC0": "21.0"})
+    client._publish_telemetry_data({})
+
+    assert not any(topic.startswith("aldes/state/antil") for topic, _ in published)
+    assert client._last_antil_day == 5
+
+
+def test_publish_antil_state_none_is_noop(monkeypatch):
+    client, _, published = _antil_client(monkeypatch)
+
+    client._publish_antil_state(None)
+
+    assert published == []
+    assert client._last_antil_day == 1
 
 
 def test_antil_switch_off_then_on_restores_last_day(monkeypatch):
