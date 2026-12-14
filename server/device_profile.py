@@ -377,14 +377,53 @@ def plausible_hot_water(value, profile=None):
     return lo <= val <= hi
 
 
+# Plage de plausibilite des temperatures du ballon ECS (°C). La box envoie
+# ponctuellement 0 (valeur sentinelle / decodage partiel, issue #87) alors que
+# le ballon est a 45-60 °C : 0 et les valeurs negatives sont ignorees. Ce
+# controle ne s'applique qu'aux profils PAC, seuls a exposer TBHa/TBBa.
+DEFAULT_HOT_WATER_TEMP_MIN = 1.0
+DEFAULT_HOT_WATER_TEMP_MAX = 95.0
+DEFAULT_HOT_WATER_TEMP_FIELDS = ("TBHa", "TBBa")
+
+
+def hot_water_temp_fields(profile=None):
+    """Champs de temperature du ballon ECS declares par le profil PAC."""
+    fields = telemetry_field(
+        profile, "hot_water_temp_fields", list(DEFAULT_HOT_WATER_TEMP_FIELDS))
+    if isinstance(fields, str):
+        return [fields]
+    try:
+        return [str(field) for field in fields if field]
+    except TypeError:
+        return list(DEFAULT_HOT_WATER_TEMP_FIELDS)
+
+
+def hot_water_temp_range(profile=None):
+    """(min, max) plausibles d'une temperature de ballon ECS, selon le profil."""
+    return (
+        _zone_float_field(profile, "hot_water_temp_min", DEFAULT_HOT_WATER_TEMP_MIN),
+        _zone_float_field(profile, "hot_water_temp_max", DEFAULT_HOT_WATER_TEMP_MAX),
+    )
+
+
+def plausible_hot_water_temp(value, profile=None):
+    """Temperature de ballon ECS exploitable : dans la plage du profil (1..95 °C)."""
+    val = _zone_value(value)
+    if val is None:
+        return False
+    lo, hi = hot_water_temp_range(profile)
+    return lo <= val <= hi
+
+
 def sanitize_telemetry(data, profile=None):
     """Retire d'une trame les champs aberrants que le profil permet de borner.
 
-    Le niveau ECS (NED) n'est controle que pour les profils PAC. Les zones
-    sont filtrees des qu'un profil est fourni : une temperature ou une consigne
-    hors plage est retiree de la trame, donc la derniere valeur valide est
-    conservee par l'appelant. 0 reste valide (zone inactive / consigne
-    eteinte) et ne doit pas etre confondu avec une trame aberrante.
+    Le niveau ECS (NED) et les temperatures du ballon (TBHa/TBBa) ne sont
+    controles que pour les profils PAC. Les zones sont filtrees des qu'un
+    profil est fourni : une temperature ou une consigne hors plage est retiree
+    de la trame, donc la derniere valeur valide est conservee par l'appelant.
+    0 reste valide (zone inactive / consigne eteinte) et ne doit pas etre
+    confondu avec une trame aberrante.
     """
     if not isinstance(data, dict) or profile is None:
         return data
@@ -396,6 +435,12 @@ def sanitize_telemetry(data, profile=None):
             sanitized = dict(sanitized)
             value = sanitized.pop(field)
             _log.debug("telemetrie: %s=%r hors plage, valeur ignoree", field, value)
+        for field in hot_water_temp_fields(profile):
+            if field in sanitized and not plausible_hot_water_temp(sanitized[field], profile):
+                if sanitized is data:
+                    sanitized = dict(data)
+                value = sanitized.pop(field)
+                _log.debug("telemetrie: %s=%r hors plage, valeur ignoree", field, value)
 
     temp_prefix = telemetry_field(profile, "zone_temp_prefix", "MT")
     setpoint_prefix = telemetry_field(profile, "zone_setpoint_prefix", "UsC")
