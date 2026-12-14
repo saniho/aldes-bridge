@@ -533,6 +533,31 @@ def test_api_health_degraded_when_box_not_connected():
     assert result["box_connected"] is False
 
 
+# --- /api/energy ---
+
+def test_api_energy_get_and_reset(tmp_path):
+    """Lecture et correction manuelle des totaux a vie (issue #95)."""
+    state = AppState("h", 8883, EventBus(),
+                     energy_file=str(tmp_path / "energy_totals.json"))
+    state.update_energy_total("energy_heating_h", [0] * 10 + [225, 0])
+    port, _, _ = _start_web(state)
+
+    totals = _req(port, "/api/energy")["totals"]
+    assert totals["energy_heating_h"]["total"] == 225
+
+    result = _req(port, "/api/energy/reset", method="POST",
+                  body={"key": "energy_heating_h", "total": 300})
+    assert result == {"ok": True, "key": "energy_heating_h", "total": 300}
+    assert _req(port, "/api/energy")["totals"]["energy_heating_h"]["offset"] == 75
+
+    try:
+        _req(port, "/api/energy/reset", method="POST", body={"key": "inconnue"})
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 400
+    else:
+        raise AssertionError("HTTP 400 attendu pour une cle inconnue")
+
+
 if __name__ == "__main__":
     import traceback
     failures = 0

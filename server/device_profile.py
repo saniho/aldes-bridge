@@ -6,6 +6,7 @@ modes, commandes, labels historique, et configuration UI.
 Les profils sont des fichiers YAML dans le dossier profiles/.
 """
 import logging
+import math
 import os
 import re
 
@@ -415,6 +416,27 @@ def plausible_hot_water_temp(value, profile=None):
     return lo <= val <= hi
 
 
+# Plage de plausibilite d'un compteur d'energie mensuel Co* (kWh). Une trame
+# decodee de travers peut envoyer une valeur sentinelle (2^22, 0xFA000000...)
+# qu'il ne faut jamais capitaliser dans l'offset persistant (issue #95).
+DEFAULT_ENERGY_SLOT_MAX_KWH = 5000.0
+ENERGY_COUNTER_PREFIXES = ("CoE", "CoC", "CoH")
+ENERGY_SLOTS_PER_FAMILY = 12
+
+
+def energy_slot_max(profile=None):
+    """Plafond plausible d'un compteur mensuel Co* (kWh), declare par le profil."""
+    return _zone_float_field(profile, "energy_slot_max_kwh", DEFAULT_ENERGY_SLOT_MAX_KWH)
+
+
+def plausible_energy_slot(value, profile=None):
+    """Compteur mensuel Co* exploitable : fini et dans [0, plafond] kWh."""
+    val = _zone_value(value)
+    if val is None or not math.isfinite(val):
+        return False
+    return 0.0 <= val <= energy_slot_max(profile)
+
+
 def sanitize_telemetry(data, profile=None):
     """Retire d'une trame les champs aberrants que le profil permet de borner.
 
@@ -424,6 +446,11 @@ def sanitize_telemetry(data, profile=None):
     de la trame, donc la derniere valeur valide est conservee par l'appelant.
     0 reste valide (zone inactive / consigne eteinte) et ne doit pas etre
     confondu avec une trame aberrante.
+
+    Les compteurs mensuels Co* sont bornes en kWh : un slot hors plage est
+    retire de la trame, donc la famille entiere est ignoree par la publication
+    energie (les 12 slots sont requis). Une trame corrompue ne peut ainsi plus
+    alimenter l'offset persistant (issue #95).
     """
     if not isinstance(data, dict) or profile is None:
         return data
@@ -451,6 +478,15 @@ def sanitize_telemetry(data, profile=None):
             (f"{setpoint_prefix}{i}", zone_setpoint_in_range),
         ):
             if key in sanitized and not in_range(sanitized[key], profile):
+                if sanitized is data:
+                    sanitized = dict(data)
+                value = sanitized.pop(key)
+                _log.debug("telemetrie: %s=%r hors plage, valeur ignoree", key, value)
+
+    for prefix in ENERGY_COUNTER_PREFIXES:
+        for i in range(1, ENERGY_SLOTS_PER_FAMILY + 1):
+            key = f"{prefix}{i}"
+            if key in sanitized and not plausible_energy_slot(sanitized[key], profile):
                 if sanitized is data:
                     sanitized = dict(data)
                 value = sanitized.pop(key)

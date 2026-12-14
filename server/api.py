@@ -18,7 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .version import read_ui_version
-from .routers import core, history, aldes_compat, profiles, settings, ha, diagnostics
+from .routers import core, history, aldes_compat, profiles, settings, ha, diagnostics, energy
 
 _log = logging.getLogger("aldes-api")
 
@@ -81,6 +81,7 @@ def create_app(state, engine, web_dir):
     app.include_router(settings.router)
     app.include_router(ha.router)
     app.include_router(diagnostics.router)
+    app.include_router(energy.router)
 
     # --- SPA (doit etre declare apres /api/*) ---
     def _build_index():
