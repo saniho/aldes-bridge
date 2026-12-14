@@ -569,6 +569,10 @@ telemetry:
   hot_water_field: NED
   hot_water_min: 0
   hot_water_max: 100
+  # Temperatures du ballon ECS : 0/negatif est une valeur sentinelle ignoree
+  hot_water_temp_fields: [TBHa, TBBa]
+  hot_water_temp_min: 1
+  hot_water_temp_max: 95
   people_field: NpiH
   vac_start_field: Dvac
   vac_end_field: Fvac

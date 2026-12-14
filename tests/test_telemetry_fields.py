@@ -14,6 +14,7 @@ from server.appstate import AppState
 from server.device_profile import (
     load_profile,
     plausible_hot_water,
+    plausible_hot_water_temp,
     sanitize_telemetry,
     telemetry_field,
     telemetry_key_for,
@@ -357,6 +358,57 @@ def test_build_product_uses_last_valid_ned():
     capture_telemetry(state, json.dumps({"productid": "P_TONE", "NED": 1600}))
     products = build_products(state)
     assert products[0]["indicator"]["qte_eau_chaude"] == 75
+
+
+# --- Plausibilite des temperatures du ballon ECS (TBHa/TBBa) — issue #87 ---
+
+
+def test_plausible_hot_water_temp_bounds():
+    profile = load_profile("tone-aquaair")
+    for value in (1, 49.4, 60, 95, "60.6"):
+        assert plausible_hot_water_temp(value, profile) is True
+    for value in (0, 0.0, -3, 95.1, 120, "abc", None):
+        assert plausible_hot_water_temp(value, profile) is False
+
+
+def test_sanitize_telemetry_drops_zero_ecs_temperature_for_pac():
+    profile = load_profile("tone-aquaair")
+    data = {"TBHa": 0, "TBBa": 48.4, "MT0": 21.0}
+    cleaned = sanitize_telemetry(data, profile)
+    assert "TBHa" not in cleaned
+    assert cleaned["TBBa"] == 48.4
+    assert cleaned["MT0"] == 21.0
+    assert data["TBHa"] == 0
+
+
+def test_sanitize_telemetry_keeps_valid_ecs_temperatures_for_pac():
+    profile = load_profile("tone-aquaair")
+    data = {"TBHa": 49.4, "TBBa": 44.9}
+    assert sanitize_telemetry(data, profile) == data
+
+
+def test_sanitize_telemetry_does_not_filter_ecs_temp_for_vmc():
+    profile = load_profile("inspirair-home-s")
+    data = {"TBHa": 0}
+    assert sanitize_telemetry(data, profile) == data
+
+
+def test_capture_telemetry_ignores_zero_ecs_temperature():
+    state = _state(load_profile("tone-aquaair"))
+    state.history = _FakeHistory()
+    capture_telemetry(state, json.dumps({"productid": "P_TONE", "TBHa": 49.4, "TBBa": 44.9}))
+    capture_telemetry(state, json.dumps({"productid": "P_TONE", "TBHa": 0}))
+    assert state.telemetry["P_TONE"]["TBHa"] == 49.4
+    assert state.telemetry["P_TONE"]["TBBa"] == 44.9
+    assert all(record.get("TBHa") != 0 for record in state.history.records)
+
+
+def test_publish_telemetry_skips_zero_ecs_temperature():
+    client, published = _client(_state(load_profile("tone-aquaair")))
+    client.publish_telemetry({"TBHa": 0, "TBBa": 48.4})
+    frames = _frames(published)
+    assert "aldes/state/sensor/TBHa" not in frames
+    assert frames["aldes/state/sensor/TBBa"] == "48.4"
 
 
 def test_build_product_ignores_aberrant_zone0_temperature():
