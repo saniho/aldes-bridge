@@ -1982,3 +1982,70 @@ def test_energy_reset_total_without_telemetry_raises(tmp_path):
         assert "telemetrie" in str(exc)
     else:
         raise AssertionError("ValueError attendue")
+
+
+def test_energy_corrupt_offset_repaired_at_startup(tmp_path, monkeypatch):
+    """Un offset deja grave par l'ancienne version est purge au demarrage."""
+    energy_file = tmp_path / "energy_totals.json"
+    energy_file.write_text(json.dumps({
+        "energy_heating_h": {
+            "slots": [0.0] * 10 + [225.0, 0.0],
+            "offset": 4_194_304_000.0,
+            "total": 4_194_304_225.0,
+            "zero_streak": 0,
+            "reset_done": False,
+        }
+    }), encoding="utf-8")
+    state = AppState("127.0.0.1", 8883, EventBus(), energy_file=str(energy_file))
+    client = _energy_client(state)
+    published = _spy_build_publish(monkeypatch)
+
+    assert state._energy["energy_heating_h"]["offset"] == 0
+    assert state._energy["energy_heating_h"]["total"] == 225
+
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [232, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["232"]
+    assert state._energy["energy_heating_h"]["offset"] == 0
+
+
+def test_energy_corrupt_slot_repaired_at_startup(tmp_path, monkeypatch):
+    """Une sentinelle encore stockee dans slots ne doit pas etre capitalisee."""
+    energy_file = tmp_path / "energy_totals.json"
+    energy_file.write_text(json.dumps({
+        "energy_heating_h": {
+            "slots": [0.0] * 10 + [4_194_304_000.0, 0.0],
+            "offset": 0.0,
+            "total": 4_194_304_000.0,
+            "zero_streak": 0,
+            "reset_done": False,
+        }
+    }), encoding="utf-8")
+    state = AppState("127.0.0.1", 8883, EventBus(), energy_file=str(energy_file))
+    client = _energy_client(state)
+    published = _spy_build_publish(monkeypatch)
+
+    assert state._energy["energy_heating_h"]["slots"][10] == 0
+
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [232, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["232"]
+    assert state._energy["energy_heating_h"]["offset"] == 0
+    assert state._energy["energy_heating_h"]["total"] == 232
+
+
+def test_energy_repair_keeps_plausible_state(tmp_path):
+    """La reparation ne touche pas un etat sain."""
+    energy_file = tmp_path / "energy_totals.json"
+    energy_file.write_text(json.dumps({
+        "energy_ecs": {
+            "slots": [0.0] * 10 + [18.0, 0.0],
+            "offset": 9150.0,
+            "total": 9168.0,
+            "zero_streak": 0,
+            "reset_done": False,
+        }
+    }), encoding="utf-8")
+    state = AppState("127.0.0.1", 8883, EventBus(), energy_file=str(energy_file))
+    assert state._energy["energy_ecs"]["offset"] == 9150
+    assert state._energy["energy_ecs"]["total"] == 9168
+    assert state._energy["energy_ecs"]["slots"][10] == 18
+

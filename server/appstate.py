@@ -5,7 +5,11 @@ import math
 import threading
 import time
 
-from .device_profile import sanitize_telemetry, telemetry_field
+from .device_profile import (
+    plausible_energy_slot,
+    sanitize_telemetry,
+    telemetry_field,
+)
 from .events import EventBus
 from .mqtt import build_publish, parse_connect
 from .utils import atomic_write_json, iso, read_json
@@ -30,6 +34,16 @@ ENERGY_SLOT_CONFIRM_EPS = 50.0
 # depasse rarement le GWh, meme sur plusieurs annees : au-dela, la retenue est
 # consideree comme aberrante et ignoree (issue #95).
 ENERGY_FLOOR_MAX_KWH = 1_000_000.0
+
+
+def _energy_number(value):
+    """Valeur numerique finie, ou None si inexploitable."""
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
 
 # Contexte de connexion : taggé par le thread qui gère une session box.
 _CONN_CTX = threading.local()
@@ -452,6 +466,57 @@ class AppState:
         data = read_json(self._energy_file)
         if isinstance(data, dict):
             self._energy = {k: v for k, v in data.items() if isinstance(v, dict)}
+            self._repair_energy_state()
+
+    def _repair_energy_state(self):
+        """Répare un total corrompu par une ancienne trame aberrante (issue #95).
+
+        Les versions précédentes capitalisaient toute baisse de slot dans
+        l'offset persistant : une trame décodée de travers a donc pu y graver
+        une sentinelle. Au chargement, un offset ou un total au-delà de
+        ENERGY_FLOOR_MAX_KWH (aucune installation n'atteint le GWh) est
+        abandonné et le total est recalculé depuis les slots, ce qui republie
+        la vraie valeur dès la trame suivante.
+        """
+        dirty = False
+        for topic_key, entry in self._energy.items():
+            entry_dirty = False
+            offset = _energy_number(entry.get("offset"))
+            if offset is None or not 0.0 <= offset <= ENERGY_FLOOR_MAX_KWH:
+                _log.warning(
+                    "energie: offset persiste aberrant sur %s (%s) "
+                    "— remis a zero", topic_key, entry.get("offset"))
+                offset = 0.0
+                entry_dirty = True
+
+            slots = entry.get("slots")
+            if isinstance(slots, list):
+                clean_slots = []
+                for value in slots:
+                    val = _energy_number(value)
+                    if val is None or not 0.0 <= val <= ENERGY_FLOOR_MAX_KWH:
+                        val = 0.0
+                        entry_dirty = True
+                    clean_slots.append(val)
+                slots = clean_slots
+            else:
+                slots = None
+
+            total = _energy_number(entry.get("total"))
+            if total is None or not 0.0 <= total <= ENERGY_FLOOR_MAX_KWH:
+                entry_dirty = True
+
+            if not entry_dirty:
+                continue
+            entry["offset"] = offset
+            if slots is not None:
+                entry["slots"] = slots
+            entry["total"] = offset + sum(slots or [])
+            dirty = True
+
+        if dirty:
+            _log.info("energie: totaux persistes repares apres corruption")
+            self._save_energy()
 
     def _save_energy(self):
         """Persiste les totaux d'energie (a appeler sous self._lock)."""
@@ -513,6 +578,26 @@ class AppState:
 
             valid_prev = (isinstance(prev_slots, list)
                           and len(prev_slots) == len(slots))
+            if valid_prev:
+                # Un slot persiste par une ancienne version peut encore contenir
+                # une sentinelle (issue #95) : le neutraliser evite de la
+                # capitaliser quand la trame suivante le remplace.
+                scrubbed = False
+                clean_prev = []
+                for i, value in enumerate(prev_slots):
+                    if plausible_energy_slot(value, self.profile):
+                        clean_prev.append(float(value))
+                    else:
+                        _log.warning(
+                            "energie: slot persiste aberrant sur %s[%d] (%s) "
+                            "— ignore", topic_key, i + 1, value)
+                        clean_prev.append(0.0)
+                        scrubbed = True
+                if scrubbed:
+                    prev_slots = clean_prev
+                    entry["slots"] = clean_prev
+                    self._energy[topic_key] = entry
+                    self._save_energy()
 
             if all_zero:
                 # Un episode de zeros n'est jamais capitalise : soit la soupape
