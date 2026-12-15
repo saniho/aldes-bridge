@@ -1,4 +1,5 @@
 """Diagnostic (check-up systeme) — extrait de api.py."""
+import ipaddress
 import os
 import resource
 import socket
@@ -26,14 +27,26 @@ def _check_dns_doh(state):
         return {"id": "dns_doh", "label": "DNS DoH (Cloudflare)", "detail": str(exc), "ok": False}
 
 
+def _is_bridge_ip(ip):
+    """Vrai si l'IP designe le bridge lui-meme (loopback ou plage privee)."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return addr.is_loopback or addr.is_private
+
+
 def _check_dns_system(state):
     try:
         ip_sys = socket.gethostbyname(state.real_host)
-        is_local = ip_sys in ("127.0.0.1", "::1", state._azure_ip)
+        is_bridge = _is_bridge_ip(ip_sys)
+        detail = f"{state.real_host} → {ip_sys}"
+        if is_bridge:
+            detail += " — resolu vers le bridge (boucle) !"
         return {
             "id": "dns_system", "label": "DNS systeme (dnsmasq)",
-            "detail": f"{state.real_host} → {ip_sys}" + (" — resolu vers le bridge !" if is_local else ""),
-            "ok": not is_local, "ip": ip_sys, "warn": is_local,
+            "detail": detail,
+            "ok": not is_bridge, "ip": ip_sys, "warn": is_bridge,
         }
     except Exception as exc:
         return {"id": "dns_system", "label": "DNS systeme (dnsmasq)", "detail": str(exc), "ok": False}
