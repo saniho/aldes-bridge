@@ -44,6 +44,10 @@ telemetry:
   hot_water_temp_fields: [TBHa, TBBa]
   hot_water_temp_min: 1
   hot_water_temp_max: 95
+  # Compteurs d'energie mensuels Co* (kWh) : au-dela de ce plafond, la valeur
+  # est une trame aberrante (sentinelle 2^22...) ignoree avant toute
+  # capitalisation dans l'offset persistant (issue #95).
+  energy_slot_max_kwh: 5000
   people_field: NpiH
   vacation_start_field: Dvac
   vacation_end_field: Fvac

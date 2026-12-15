@@ -13,6 +13,7 @@ from server.aldes import build_product, build_thermostats, build_products, captu
 from server.appstate import AppState
 from server.device_profile import (
     load_profile,
+    plausible_energy_slot,
     plausible_hot_water,
     plausible_hot_water_temp,
     sanitize_telemetry,
@@ -321,6 +322,34 @@ def test_sanitize_telemetry_keeps_valid_ned_for_pac():
 def test_sanitize_telemetry_does_not_filter_vmc():
     profile = load_profile("inspirair-home-s")
     data = {"NED": 1600}
+    assert sanitize_telemetry(data, profile) == data
+
+
+# --- Plausibilite des compteurs d'energie Co* — issue #95 ---
+
+
+def test_plausible_energy_slot_bounds():
+    profile = load_profile("tone-aquaair")
+    for value in (0, 225, 5000, "225"):
+        assert plausible_energy_slot(value, profile) is True
+    for value in (5000.1, 4_194_304_000, -1, "abc", None,
+                  float("nan"), float("inf")):
+        assert plausible_energy_slot(value, profile) is False
+
+
+def test_sanitize_telemetry_drops_aberrant_energy_slot():
+    profile = load_profile("tone-aquaair")
+    data = {f"CoH{i}": 10 for i in range(1, 13)}
+    data["CoH8"] = 4_194_304_000
+    cleaned = sanitize_telemetry(data, profile)
+    assert "CoH8" not in cleaned
+    assert cleaned["CoH1"] == 10
+    assert data["CoH8"] == 4_194_304_000
+
+
+def test_sanitize_telemetry_keeps_valid_energy_slots():
+    profile = load_profile("tone-aquaair")
+    data = {f"CoH{i}": 10 for i in range(1, 13)}
     assert sanitize_telemetry(data, profile) == data
 
 

@@ -1616,8 +1616,12 @@ def test_energy_rollover_capitalizes_departing_month(tmp_path, monkeypatch):
     client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [102, 0]))
     assert _energy_published(published, "energy_heating_h") == ["102"]
 
+    # Une baisse est suspecte : elle doit etre confirmee par la trame suivante
+    # avant d'etre capitalisee (issue #95).
     client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [1, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["102"]
 
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [1, 0]))
     assert _energy_published(published, "energy_heating_h") == ["102", "103"]
 
 
@@ -1630,9 +1634,13 @@ def test_energy_rollover_survives_restart(tmp_path, monkeypatch):
         _slots_payload(heating=[0] * 10 + [102, 0]))
     assert _energy_published(published, "energy_heating_h") == ["102"]
 
+    # La confirmation en attente n'est pas persistee : elle est redemandee
+    # apres le redemarrage, puis capitalisee.
     state2 = AppState("127.0.0.1", 8883, EventBus(), energy_file=energy_file)
-    _energy_client(state2)._publish_telemetry_data(
-        _slots_payload(heating=[0] * 10 + [1, 0]))
+    client2 = _energy_client(state2)
+    client2._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [1, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["102"]
+    client2._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [1, 0]))
 
     assert _energy_published(published, "energy_heating_h") == ["102", "103"]
 
@@ -1676,14 +1684,21 @@ def test_energy_simultaneous_rollover_multiple_families(tmp_path, monkeypatch):
     published = _spy_build_publish(monkeypatch)
 
     client._publish_telemetry_data(
-        _slots_payload(ecs=[0] * 10 + [18, 0], heating=[0] * 10 + [102, 0]))
-    assert _energy_published(published, "energy_ecs") == ["18"]
+        _slots_payload(ecs=[0] * 9 + [18, 0, 5], heating=[0] * 10 + [102, 0]))
+    assert _energy_published(published, "energy_ecs") == ["23"]
     assert _energy_published(published, "energy_heating_h") == ["102"]
 
-    client._publish_telemetry_data(
-        _slots_payload(ecs=[0] * 10 + [0, 0], heating=[0] * 10 + [1, 0]))
+    rollover = _slots_payload(
+        ecs=[0] * 9 + [0, 0, 5], heating=[0] * 10 + [1, 0])
+    client._publish_telemetry_data(rollover)
+    # Baisses simultanees : les deux familles attendent leur confirmation.
+    assert _energy_published(published, "energy_ecs") == ["23"]
+    assert _energy_published(published, "energy_heating_h") == ["102"]
 
-    assert _energy_published(published, "energy_ecs") == ["18", "18"]
+    client._publish_telemetry_data(rollover)
+    # Le mois sortant est capitalise dans les deux familles : le total reste
+    # stable (23 = 18 + 5, 103 = 102 + 1).
+    assert _energy_published(published, "energy_ecs") == ["23", "23"]
     assert _energy_published(published, "energy_heating_h") == ["102", "103"]
 
 
@@ -1698,6 +1713,7 @@ def test_energy_floor_recovers_after_file_loss(tmp_path, monkeypatch):
     published = _spy_build_publish(monkeypatch)
 
     client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [102, 0]))
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [1, 0]))
     client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [1, 0]))
     assert _energy_published(published, "energy_heating_h") == ["102", "103"]
 
@@ -1739,6 +1755,7 @@ def test_energy_device_reset_clears_offset(tmp_path, monkeypatch):
 
     client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [102, 0]))
     client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [1, 0]))
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [1, 0]))
     assert _energy_published(published, "energy_heating_h") == ["102", "103"]
 
     zero = _slots_payload(heating=[0] * 12)
@@ -1746,10 +1763,10 @@ def test_energy_device_reset_clears_offset(tmp_path, monkeypatch):
     client._publish_telemetry_data(zero)
     client._publish_telemetry_data(zero)
 
-    # Les deux premiers zero ne font pas encore reset (streak < 3) : on publie
-    # encore 103. Au 3e, l'offset est purge et on repart de la somme brute.
+    # Les deux premiers zero ne sont pas capitalises et restent bloques par la
+    # garde-monotone (streak < 3). Au 3e, l'offset est purge : on repart de 0.
     assert _energy_published(published, "energy_heating_h") == \
-        ["102", "103", "103", "103", "0"]
+        ["102", "103", "0"]
 
 
 def test_energy_reset_logged_once_per_zero_episode(tmp_path, monkeypatch, caplog):
@@ -1798,6 +1815,9 @@ def test_energy_single_zero_slot_is_rollover_not_reset(tmp_path, monkeypatch):
 
     client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [102, 50]))
     client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [0, 50]))
+    # Baisse confirmee par la trame suivante.
+    assert _energy_published(published, "energy_heating_h") == ["152"]
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [0, 50]))
 
     # Le slot de 102 est capitalise, pas purge.
     assert _energy_published(published, "energy_heating_h") == ["152", "152"]
@@ -1836,3 +1856,196 @@ def test_handle_energy_retained_sets_floor_and_seed(monkeypatch):
     client._handle_energy_retained("aldes/state/energy/other", "12")
     client._handle_energy_retained("aldes/state/energy/energy_ecs", "not-a-number")
     assert "other" not in state._energy_floors
+
+
+# --- Issue #95 : valeurs aberrantes et corrections des totaux d'energie ---
+
+def test_energy_aberrant_slot_does_not_inflate_offset(tmp_path, monkeypatch):
+    """Une sentinelle CoH ne doit jamais atteindre l'offset persistant."""
+    state = AppState("127.0.0.1", 8883, EventBus(),
+                     energy_file=str(tmp_path / "energy_totals.json"))
+    client = _energy_client(state)
+    published = _spy_build_publish(monkeypatch)
+
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [225, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["225"]
+
+    # Trame decodee de travers : 4 194 304 000 kWh dans un slot.
+    client._publish_telemetry_data(
+        _slots_payload(heating=[0] * 10 + [4_194_304_000, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["225"]
+
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [232, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["225", "232"]
+    assert state._energy["energy_heating_h"]["offset"] == 0
+
+
+def test_energy_transient_dip_does_not_jump(tmp_path, monkeypatch):
+    """Une baisse isolee suivie d'un retour ne capitalise pas le mois."""
+    state = AppState("127.0.0.1", 8883, EventBus(),
+                     energy_file=str(tmp_path / "energy_totals.json"))
+    client = _energy_client(state)
+    published = _spy_build_publish(monkeypatch)
+
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [102, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["102"]
+
+    # Baisse transitoire : elle attend une confirmation qui n'arrive pas.
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 12))
+    assert _energy_published(published, "energy_heating_h") == ["102"]
+
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [102, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["102", "102"]
+    assert state._energy["energy_heating_h"]["offset"] == 0
+
+
+def test_energy_spike_confirmed_by_second_frame(tmp_path, monkeypatch):
+    """Une hausse persistante est acceptee apres confirmation."""
+    state = AppState("127.0.0.1", 8883, EventBus(),
+                     energy_file=str(tmp_path / "energy_totals.json"))
+    client = _energy_client(state)
+    published = _spy_build_publish(monkeypatch)
+
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 12))
+    assert _energy_published(published, "energy_heating_h") == ["0"]
+
+    client._publish_telemetry_data(_slots_payload(heating=[2000] + [0] * 11))
+    assert _energy_published(published, "energy_heating_h") == ["0"]
+
+    client._publish_telemetry_data(_slots_payload(heating=[2005] + [0] * 11))
+    assert _energy_published(published, "energy_heating_h") == ["0", "2005"]
+
+
+def test_energy_aberrant_retained_floor_is_ignored(tmp_path, caplog):
+    """Une retenue broker aberrante ne doit pas reconstruire un offset fou."""
+    state = AppState("127.0.0.1", 8883, EventBus(),
+                     energy_file=str(tmp_path / "energy_totals.json"))
+    with caplog.at_level(logging.WARNING, logger="aldes-appstate"):
+        state.seed_energy_floor("energy_heating_h", "4194304000")
+
+    assert "energy_heating_h" not in state._energy_floors
+    assert [r for r in caplog.records if "plancher" in r.getMessage()]
+
+
+def test_energy_floor_ignored_when_local_state_exists(tmp_path, monkeypatch):
+    """Le plancher broker ne doit pas ecraser un etat local deja present."""
+    state = AppState("127.0.0.1", 8883, EventBus(),
+                     energy_file=str(tmp_path / "energy_totals.json"))
+    client = _energy_client(state)
+    published = _spy_build_publish(monkeypatch)
+
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [102, 0]))
+    state.seed_energy_floor("energy_heating_h", "5000")
+
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [103, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["102", "103"]
+
+
+def test_energy_reset_total_clears_aberrant_offset(tmp_path, monkeypatch):
+    """La correction manuelle repart de la somme des slots et publie ensuite."""
+    energy_file = tmp_path / "energy_totals.json"
+    energy_file.write_text(json.dumps({
+        "energy_heating_h": {
+            "slots": [0.0] * 10 + [225.0, 0.0],
+            "offset": 4_194_304_000.0,
+            "total": 4_194_304_225.0,
+            "zero_streak": 0,
+            "reset_done": False,
+        }
+    }), encoding="utf-8")
+    state = AppState("127.0.0.1", 8883, EventBus(), energy_file=str(energy_file))
+    client = _energy_client(state)
+    published = _spy_build_publish(monkeypatch)
+
+    assert state.reset_energy_total("energy_heating_h") == 225
+    assert state._energy["energy_heating_h"]["offset"] == 0
+
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [232, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["232"]
+
+
+def test_energy_reset_total_accepts_explicit_total(tmp_path):
+    state = AppState("127.0.0.1", 8883, EventBus(),
+                     energy_file=str(tmp_path / "energy_totals.json"))
+    state.update_energy_total("energy_heating_h", [0] * 10 + [225, 0])
+
+    assert state.reset_energy_total("energy_heating_h", 300) == 300
+    assert state._energy["energy_heating_h"]["offset"] == 75
+
+
+def test_energy_reset_total_without_telemetry_raises(tmp_path):
+    state = AppState("127.0.0.1", 8883, EventBus(),
+                     energy_file=str(tmp_path / "energy_totals.json"))
+    try:
+        state.reset_energy_total("energy_heating_h")
+    except ValueError as exc:
+        assert "telemetrie" in str(exc)
+    else:
+        raise AssertionError("ValueError attendue")
+
+
+def test_energy_corrupt_offset_repaired_at_startup(tmp_path, monkeypatch):
+    """Un offset deja grave par l'ancienne version est purge au demarrage."""
+    energy_file = tmp_path / "energy_totals.json"
+    energy_file.write_text(json.dumps({
+        "energy_heating_h": {
+            "slots": [0.0] * 10 + [225.0, 0.0],
+            "offset": 4_194_304_000.0,
+            "total": 4_194_304_225.0,
+            "zero_streak": 0,
+            "reset_done": False,
+        }
+    }), encoding="utf-8")
+    state = AppState("127.0.0.1", 8883, EventBus(), energy_file=str(energy_file))
+    client = _energy_client(state)
+    published = _spy_build_publish(monkeypatch)
+
+    assert state._energy["energy_heating_h"]["offset"] == 0
+    assert state._energy["energy_heating_h"]["total"] == 225
+
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [232, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["232"]
+    assert state._energy["energy_heating_h"]["offset"] == 0
+
+
+def test_energy_corrupt_slot_repaired_at_startup(tmp_path, monkeypatch):
+    """Une sentinelle encore stockee dans slots ne doit pas etre capitalisee."""
+    energy_file = tmp_path / "energy_totals.json"
+    energy_file.write_text(json.dumps({
+        "energy_heating_h": {
+            "slots": [0.0] * 10 + [4_194_304_000.0, 0.0],
+            "offset": 0.0,
+            "total": 4_194_304_000.0,
+            "zero_streak": 0,
+            "reset_done": False,
+        }
+    }), encoding="utf-8")
+    state = AppState("127.0.0.1", 8883, EventBus(), energy_file=str(energy_file))
+    client = _energy_client(state)
+    published = _spy_build_publish(monkeypatch)
+
+    assert state._energy["energy_heating_h"]["slots"][10] == 0
+
+    client._publish_telemetry_data(_slots_payload(heating=[0] * 10 + [232, 0]))
+    assert _energy_published(published, "energy_heating_h") == ["232"]
+    assert state._energy["energy_heating_h"]["offset"] == 0
+    assert state._energy["energy_heating_h"]["total"] == 232
+
+
+def test_energy_repair_keeps_plausible_state(tmp_path):
+    """La reparation ne touche pas un etat sain."""
+    energy_file = tmp_path / "energy_totals.json"
+    energy_file.write_text(json.dumps({
+        "energy_ecs": {
+            "slots": [0.0] * 10 + [18.0, 0.0],
+            "offset": 9150.0,
+            "total": 9168.0,
+            "zero_streak": 0,
+            "reset_done": False,
+        }
+    }), encoding="utf-8")
+    state = AppState("127.0.0.1", 8883, EventBus(), energy_file=str(energy_file))
+    assert state._energy["energy_ecs"]["offset"] == 9150
+    assert state._energy["energy_ecs"]["total"] == 9168
+    assert state._energy["energy_ecs"]["slots"][10] == 18
+

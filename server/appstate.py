@@ -1,10 +1,15 @@
 """Etat applicatif partage entre le moteur MQTT (threads) et l'API web (asyncio)."""
 import json
 import logging
+import math
 import threading
 import time
 
-from .device_profile import sanitize_telemetry, telemetry_field
+from .device_profile import (
+    plausible_energy_slot,
+    sanitize_telemetry,
+    telemetry_field,
+)
 from .events import EventBus
 from .mqtt import build_publish, parse_connect
 from .utils import atomic_write_json, iso, read_json
@@ -18,6 +23,27 @@ from .version import SERVER_VERSION
 ENERGY_ZERO_EPS = 0.5
 # Nombre de payloads consecutifs a zero requis avant de conclure a un reset.
 ENERGY_RESET_STREAK = 3
+# Variation d'un compteur Co* (kWh) entre deux trames au-dela de laquelle la
+# trame est jugee suspecte : elle doit etre confirmee par la trame suivante
+# avant d'etre capitalisee. Evite qu'un pic transitoire (trame partielle ou
+# decodee de travers) ne devienne definitif via l'offset (issue #95).
+ENERGY_SLOT_STEP_MAX = 500.0
+# Tolerance entre la trame suspecte et sa confirmation (kWh).
+ENERGY_SLOT_CONFIRM_EPS = 50.0
+# Plafond du plancher lu depuis un message retenu du broker. Un total a vie
+# depasse rarement le GWh, meme sur plusieurs annees : au-dela, la retenue est
+# consideree comme aberrante et ignoree (issue #95).
+ENERGY_FLOOR_MAX_KWH = 1_000_000.0
+
+
+def _energy_number(value):
+    """Valeur numerique finie, ou None si inexploitable."""
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
 
 # Contexte de connexion : taggé par le thread qui gère une session box.
 _CONN_CTX = threading.local()
@@ -234,6 +260,8 @@ class AppState:
         # Non persistes : relus du broker a chaque demarrage, ce qui permet de
         # reconstruire l'offset apres la perte du fichier de persistance.
         self._energy_floors = {}
+        # Variations suspectes en attente de confirmation (non persiste).
+        self._energy_pending = {}
         # Persistance du profil device (survit au redemarrage du conteneur).
         self._profile_file = profile_file
         # Configuration persistante (logs/config.json).
@@ -438,6 +466,57 @@ class AppState:
         data = read_json(self._energy_file)
         if isinstance(data, dict):
             self._energy = {k: v for k, v in data.items() if isinstance(v, dict)}
+            self._repair_energy_state()
+
+    def _repair_energy_state(self):
+        """Répare un total corrompu par une ancienne trame aberrante (issue #95).
+
+        Les versions précédentes capitalisaient toute baisse de slot dans
+        l'offset persistant : une trame décodée de travers a donc pu y graver
+        une sentinelle. Au chargement, un offset ou un total au-delà de
+        ENERGY_FLOOR_MAX_KWH (aucune installation n'atteint le GWh) est
+        abandonné et le total est recalculé depuis les slots, ce qui republie
+        la vraie valeur dès la trame suivante.
+        """
+        dirty = False
+        for topic_key, entry in self._energy.items():
+            entry_dirty = False
+            offset = _energy_number(entry.get("offset"))
+            if offset is None or not 0.0 <= offset <= ENERGY_FLOOR_MAX_KWH:
+                _log.warning(
+                    "energie: offset persiste aberrant sur %s (%s) "
+                    "— remis a zero", topic_key, entry.get("offset"))
+                offset = 0.0
+                entry_dirty = True
+
+            slots = entry.get("slots")
+            if isinstance(slots, list):
+                clean_slots = []
+                for value in slots:
+                    val = _energy_number(value)
+                    if val is None or not 0.0 <= val <= ENERGY_FLOOR_MAX_KWH:
+                        val = 0.0
+                        entry_dirty = True
+                    clean_slots.append(val)
+                slots = clean_slots
+            else:
+                slots = None
+
+            total = _energy_number(entry.get("total"))
+            if total is None or not 0.0 <= total <= ENERGY_FLOOR_MAX_KWH:
+                entry_dirty = True
+
+            if not entry_dirty:
+                continue
+            entry["offset"] = offset
+            if slots is not None:
+                entry["slots"] = slots
+            entry["total"] = offset + sum(slots or [])
+            dirty = True
+
+        if dirty:
+            _log.info("energie: totaux persistes repares apres corruption")
+            self._save_energy()
 
     def _save_energy(self):
         """Persiste les totaux d'energie (a appeler sous self._lock)."""
@@ -455,6 +534,11 @@ class AppState:
             value = float(value)
         except (TypeError, ValueError):
             return
+        if not math.isfinite(value) or not (0.0 <= value <= ENERGY_FLOOR_MAX_KWH):
+            _log.warning(
+                "energie: plancher broker ignore pour %s (%.0f hors plage)",
+                topic_key, value)
+            return
         with self._lock:
             self._energy_floors[topic_key] = value
 
@@ -467,10 +551,14 @@ class AppState:
         que le total reste monotone (state_class total_increasing) et survive aux
         redemarrages du conteneur.
 
-        Un plancher issu des messages retenus du broker (seed_energy_floor) est
-        applique en dernier recours pour compenser la perte de l'offset.
+        Une baisse, ou une hausse superieure a ENERGY_SLOT_STEP_MAX, n'est
+        capitalisee qu'apres confirmation par la trame suivante : une trame
+        corrompue isolee ne peut plus graver une valeur aberrante dans l'offset
+        (issue #95). Un plancher issu des messages retenus du broker
+        (seed_energy_floor) n'est applique que lorsque l'etat local manque.
 
-        Retourne le total a publier, ou None si une garde-monotone bloque.
+        Retourne le total a publier, ou None si la trame est suspecte ou si la
+        garde-monotone bloque.
         """
         with self._lock:
             entry = self._energy.get(topic_key)
@@ -478,6 +566,8 @@ class AppState:
             prev_slots = entry.get("slots")
             zero_streak = int(entry.get("zero_streak") or 0)
             reset_done = bool(entry.get("reset_done"))
+            offset = float(entry.get("offset") or 0.0)
+            last_total = entry.get("total")
 
             all_zero = all(abs(float(v)) < ENERGY_ZERO_EPS for v in slots)
             if all_zero:
@@ -486,8 +576,67 @@ class AppState:
                 zero_streak = 0
                 reset_done = False
 
-            offset = float(entry.get("offset") or 0.0)
-            last_total = entry.get("total")
+            valid_prev = (isinstance(prev_slots, list)
+                          and len(prev_slots) == len(slots))
+            if valid_prev:
+                # Un slot persiste par une ancienne version peut encore contenir
+                # une sentinelle (issue #95) : le neutraliser evite de la
+                # capitaliser quand la trame suivante le remplace.
+                scrubbed = False
+                clean_prev = []
+                for i, value in enumerate(prev_slots):
+                    if plausible_energy_slot(value, self.profile):
+                        clean_prev.append(float(value))
+                    else:
+                        _log.warning(
+                            "energie: slot persiste aberrant sur %s[%d] (%s) "
+                            "— ignore", topic_key, i + 1, value)
+                        clean_prev.append(0.0)
+                        scrubbed = True
+                if scrubbed:
+                    prev_slots = clean_prev
+                    entry["slots"] = clean_prev
+                    self._energy[topic_key] = entry
+                    self._save_energy()
+
+            if all_zero:
+                # Un episode de zeros n'est jamais capitalise : soit la soupape
+                # de reset usine s'applique, soit la trame est transitoire.
+                self._energy_pending.pop(topic_key, None)
+            elif valid_prev:
+                suspects = [
+                    (i, -1 if cur < prev else 1)
+                    for i, (prev, cur) in enumerate(zip(prev_slots, slots))
+                    if cur < prev or cur - prev > ENERGY_SLOT_STEP_MAX
+                ]
+                if suspects:
+                    pending = self._energy_pending.get(topic_key)
+                    confirmed = (
+                        pending is not None
+                        and set(suspects) <= set(pending.get("suspects") or [])
+                        and self._energy_pending_confirmed(pending, slots)
+                    )
+                    if not confirmed:
+                        self._energy_pending[topic_key] = {
+                            "slots": [float(v) for v in slots],
+                            "suspects": suspects,
+                        }
+                        delta = max(abs(float(slots[i]) - float(prev_slots[i]))
+                                    for i, _ in suspects)
+                        if pending is None:
+                            _log.info(
+                                "energie: variation suspecte sur %s (%.0f kWh) "
+                                "— confirmation requise", topic_key, delta)
+                        else:
+                            _log.debug(
+                                "energie: variation suspecte toujours en attente "
+                                "sur %s (%.0f kWh)", topic_key, delta)
+                        return None
+                    self._energy_pending.pop(topic_key, None)
+                else:
+                    # Retour a la normale : la variation precedente etait
+                    # transitoire, on l'abandonne.
+                    self._energy_pending.pop(topic_key, None)
 
             # Soupape de reset usine Aldes : les 12 compteurs a zero sur
             # plusieurs payloads consecutifs. Un rollover de mois ne vide qu'un
@@ -502,23 +651,34 @@ class AppState:
                         "— offset et total reinitialises", topic_key, zero_streak)
                     offset = 0.0
                     last_total = None
-            elif isinstance(prev_slots, list) and len(prev_slots) == len(slots):
+            elif valid_prev and not all_zero:
                 for prev, cur in zip(prev_slots, slots):
                     if cur < prev:
                         offset += prev
 
             total = offset + sum(slots)
 
-            floor = self._energy_floors.get(topic_key)
-            if floor is not None and total < floor:
-                _log.info(
-                    "energie: plancher broker %.0f applique sur %s (%.0f -> %.0f) "
-                    "— offset reconstruit apres perte locale",
-                    floor, topic_key, total, floor)
-                offset += floor - total
-                total = floor
+            # Plancher broker : uniquement lorsque l'etat local manque, sinon
+            # une retenue aberrante ecraserait une correction locale.
+            if not valid_prev:
+                floor = self._energy_floors.get(topic_key)
+                if floor is not None and total < floor:
+                    _log.info(
+                        "energie: plancher broker %.0f applique sur %s (%.0f -> %.0f) "
+                        "— offset reconstruit apres perte locale",
+                        floor, topic_key, total, floor)
+                    offset += floor - total
+                    total = floor
 
             if last_total is not None and total < float(last_total):
+                # On persiste quand meme la progression des zeros, sans quoi la
+                # soupape de reset usine ne peut jamais atteindre son seuil.
+                if (zero_streak != int(entry.get("zero_streak") or 0)
+                        or reset_done != bool(entry.get("reset_done"))):
+                    entry["zero_streak"] = zero_streak
+                    entry["reset_done"] = reset_done
+                    self._energy[topic_key] = entry
+                    self._save_energy()
                 return None
             self._energy[topic_key] = {
                 "slots": [float(v) for v in slots],
@@ -529,6 +689,68 @@ class AppState:
             }
             self._save_energy()
             return total
+
+    @staticmethod
+    def _energy_pending_confirmed(pending, slots):
+        """Verifie qu'une trame suspecte est confirmee par la trame courante.
+
+        Les slots suspects doivent rester proches de leur valeur dans la trame
+        suspecte : une baisse transitoire (retour a la valeur precedente) ou un
+        pic isole est ainsi rejete avant toute capitalisation (issue #95).
+        """
+        pending_slots = pending.get("slots") or []
+        if len(pending_slots) != len(slots):
+            return False
+        for i, _ in pending.get("suspects") or []:
+            if abs(float(slots[i]) - float(pending_slots[i])) > ENERGY_SLOT_CONFIRM_EPS:
+                return False
+        return True
+
+    def reset_energy_total(self, topic_key, total=None):
+        """Corrige ou reinitialise le total a vie d'une famille Co*.
+
+        Sans total explicite, le total repart de la somme des slots courants
+        (offset a zero). Avec un total, l'offset est recalcule pour l'atteindre.
+        Le prochain payload publie la valeur corrigee : le total persiste est
+        remplace, ce qui contourne la garde-monotone.
+        """
+        with self._lock:
+            entry = self._energy.get(topic_key)
+            entry = entry if isinstance(entry, dict) else {}
+            slots = [float(v) for v in (entry.get("slots") or [])]
+            if not slots:
+                raise ValueError("aucune telemetrie energie connue")
+            raw = sum(slots)
+            offset = 0.0
+            if total is not None:
+                try:
+                    wanted = float(total)
+                except (TypeError, ValueError):
+                    raise ValueError("total invalide")
+                if not math.isfinite(wanted) or wanted < 0:
+                    raise ValueError("total invalide")
+                offset = max(0.0, wanted - raw)
+            self._energy[topic_key] = {
+                "slots": slots,
+                "offset": offset,
+                "total": offset + raw,
+                "zero_streak": 0,
+                "reset_done": False,
+            }
+            self._energy_pending.pop(topic_key, None)
+            self._save_energy()
+            return offset + raw
+
+    def energy_state(self):
+        """Copie de l'etat des totaux d'energie et des planchers broker."""
+        with self._lock:
+            totals = {
+                key: dict(value)
+                for key, value in self._energy.items()
+                if isinstance(value, dict)
+            }
+            floors = dict(self._energy_floors)
+        return {"totals": totals, "floors": floors}
 
     def request_consigne(self, zone, value):
         """Enregistre une consigne demandee pour une zone (en attente box)."""

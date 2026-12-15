@@ -12,6 +12,7 @@ from .. import mqtt
 from ..appstate import emit_message
 from ..device_profile import (
     air_mode_code,
+    plausible_energy_slot,
     plausible_zone_temp,
     sanitize_telemetry,
     telemetry_field,
@@ -801,6 +802,11 @@ class HADiscoveryClient(threading.Thread):
             ):
                 values = [safe_float(data.get(f"{counter_prefix}{i}")) for i in range(1, 13)]
                 if any(v is None for v in values):
+                    continue
+                if any(not plausible_energy_slot(v, profile) for v in values):
+                    _log.warning(
+                        "ha-discovery: compteurs %s hors plage ignores (trame aberrante): %s",
+                        counter_prefix, values)
                     continue
                 total = self.state.update_energy_total(topic_key, values)
                 if total is None:
