@@ -1,7 +1,7 @@
 {
   "name": "aldes-bridge-web",
   "private": true,
-  "version": "0.25.5",
+  "version": "0.25.6-beta1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -22,6 +22,6 @@
     "@vitejs/plugin-react": "^4.3.1",
     "playwright-bdd": "^9.2.0",
     "typescript": "^5.5.4",
-    "vite": "^5.4.8"
+    "vite": "^7.3.8"
   }
 }
