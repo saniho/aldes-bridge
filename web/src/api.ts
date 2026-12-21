@@ -68,7 +68,15 @@ export async function sendCommand(
 export interface ConsigneEntry {
   requested: number
   confirmed: boolean
+  attempts?: number
+  resends?: number
   ts?: string
+}
+
+export interface ConsigneSend {
+  topic: string
+  payload: string
+  qos: number
 }
 
 export async function getConsignes(): Promise<Record<string, ConsigneEntry>> {
@@ -79,13 +87,14 @@ export async function getConsignes(): Promise<Record<string, ConsigneEntry>> {
 
 export async function requestConsigne(
   zone: string,
-  value: number
+  value: number,
+  send?: ConsigneSend
 ): Promise<Record<string, ConsigneEntry>> {
   return json<{ consignes: Record<string, ConsigneEntry> }>(
     await fetch('api/consigne', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ zone, value })
+      body: JSON.stringify(send ? { zone, value, send } : { zone, value })
     })
   ).then((r) => r.consignes)
 }

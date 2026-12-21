@@ -23,13 +23,15 @@ const DebugPanel = lazy(() => import('./components/DebugPanel'))
 type View = 'dashboard' | 'temps' | 'health' | 'commande' | 'log' | 'wrapper' | 'historique' | 'config' | 'diagnostic' | 'debug'
 
 function mergeConsignes(
-  c: Record<string, { requested: number; confirmed: boolean; ts?: string }>
-): Record<string, { requested: number; confirmed: boolean; ts?: string }> {
-  const out: Record<string, { requested: number; confirmed: boolean; ts?: string }> = {}
+  c: Record<string, { requested: number; confirmed: boolean; attempts?: number; resends?: number; ts?: string }>
+): Record<string, { requested: number; confirmed: boolean; attempts?: number; resends?: number; ts?: string }> {
+  const out: Record<string, { requested: number; confirmed: boolean; attempts?: number; resends?: number; ts?: string }> = {}
   for (const [k, v] of Object.entries(c)) {
     out[k] = {
       requested: Number(v.requested),
       confirmed: Boolean(v.confirmed),
+      attempts: typeof v.attempts === 'number' ? v.attempts : undefined,
+      resends: typeof v.resends === 'number' ? v.resends : undefined,
       ts: typeof v.ts === 'string' ? v.ts : undefined
     }
   }
@@ -81,7 +83,7 @@ export default function App() {
   const [moreOpen, setMoreOpen] = useState(false)
   const [diagramOpen, setDiagramOpen] = useState(false)
   const [consignes, setConsignes] = useState<
-    Record<string, { requested: number; confirmed: boolean; ts?: string }>
+    Record<string, { requested: number; confirmed: boolean; attempts?: number; resends?: number; ts?: string }>
   >({})
   const [log, setLog] = useState<{
     events: BridgeEvent[]
@@ -188,7 +190,26 @@ const { messages, lastSnapshot } = useMemo(() => {
     for (const e of events) {
       if (e.kind === 'consigne') {
         const ce = e as ConsigneEvent
-        setConsignes((c) => ({ ...c, [ce.zone]: { requested: ce.requested, confirmed: ce.confirmed, ts: ce.ts } }))
+        if (ce.status === 'rejected') {
+          // Conformite definitive : la consigne n'est plus en attente.
+          setConsignes((c) => {
+            if (!(ce.zone in c)) return c
+            const rest = { ...c }
+            delete rest[ce.zone]
+            return rest
+          })
+        } else {
+          setConsignes((c) => ({
+            ...c,
+            [ce.zone]: {
+              requested: ce.requested,
+              confirmed: ce.confirmed,
+              attempts: ce.attempts,
+              resends: ce.resends,
+              ts: ce.ts
+            }
+          }))
+        }
       }
     }
   }, [events])

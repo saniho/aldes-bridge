@@ -10,7 +10,7 @@ interface Props {
   pollMs?: number
   clientId?: string | null
   connected?: boolean
-  consignes?: Record<string, { requested: number; confirmed: boolean; attempts?: number; ts?: string }>
+  consignes?: Record<string, { requested: number; confirmed: boolean; attempts?: number; resends?: number; ts?: string }>
   profile?: DeviceProfile | null
   zoneNames?: ZoneNames
   onZoneSaved?: (names: Record<string, string>) => void
@@ -315,8 +315,11 @@ export default function TempsPanel({ pollMs = 5000, clientId, connected, consign
     const payload = JSON.stringify({ id: 1, jsonrpc: '2.0', method: `changeConsigne${zone}`, params: [val] })
     setSending(zone)
     try {
-      await sendCommand(`devices/${clientId}/messages/devicebound`, payload, 1)
-      await requestConsigne(t.ThermostatId, next)
+      const topic = `devices/${clientId}/messages/devicebound`
+      await sendCommand(topic, payload, 1)
+      // Mémorise l'envoi avec la consigne : le bridge le rejoue à l'identique
+      // si la PAC ne l'applique pas (renvoi automatique, issue #104).
+      await requestConsigne(t.ThermostatId, next, { topic, payload, qos: 1 })
     } catch (e) {
       alert(`échec envoi ${zone} : ${(e as Error).message}`)
     } finally {
@@ -539,9 +542,11 @@ export default function TempsPanel({ pollMs = 5000, clientId, connected, consign
                             {isPending && (
                               <div className={styles.pending}>
                                 demandé {fmtDeg(entry.requested, 1)}
-                                {(entry.attempts ?? 0) > 0 && (
+                                {(entry.resends ?? 0) > 0 ? (
+                                  <span> (renvoi {entry.resends}/2)</span>
+                                ) : (entry.attempts ?? 0) > 0 ? (
                                   <span> (tentative {entry.attempts}/2)</span>
-                                )}
+                                ) : null}
                               </div>
                             )}
                           </td>

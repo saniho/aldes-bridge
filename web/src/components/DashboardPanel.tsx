@@ -343,7 +343,11 @@ export default function DashboardPanel({ config, connected, health, profile, zon
                 <span className={styles.consigneZone}>{zoneLabel(zone, zoneNames)}</span>
                 <span className={styles.consigneVal}>{c.requested.toFixed(1)}°C</span>
                 <span className={styles.consigneStatus}>
-                  {c.confirmed ? 'Confirmée' : `En attente${c.attempts && c.attempts > 0 ? ` (essai ${c.attempts})` : ''}`}
+                  {c.confirmed
+                    ? 'Confirmée'
+                    : (c.resends ?? 0) > 0
+                      ? `En attente (renvoi ${c.resends}/2)`
+                      : `En attente${c.attempts && c.attempts > 0 ? ` (essai ${c.attempts})` : ''}`}
                 </span>
               </div>
             ))}
