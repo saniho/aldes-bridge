@@ -380,8 +380,8 @@ class HADiscoveryClient(threading.Thread):
         except ValueError:
             _log.warning("ha-discovery: consigne invalide: %s", payload)
             return
-        self._inject_aldes_command(f"changeConsigneC{zone}", [str(temp)])
-        self.state.request_consigne(str(zone), temp)
+        send = self._inject_aldes_command(f"changeConsigneC{zone}", [str(temp)])
+        self.state.request_consigne(str(zone), temp, send=send)
         self._safe_send(mqtt.build_publish(
             f"{self.prefix}/state/zone{zone}/consigne",
             f"{temp:.1f}", qos=1, retain=True,
@@ -543,6 +543,13 @@ class HADiscoveryClient(threading.Thread):
         ))
 
     def _inject_aldes_command(self, method, params):
+        """Injecte une commande JSON-RPC vers la box.
+
+        Retourne les parametres exacts de l'envoi effectue (topic, payload,
+        qos) pour memorisation cote appstate, ou None si la commande n'a pas
+        ete transmise (dry-run ou hook absent) — dans ce dernier cas aucun
+        renvoi automatique n'est possible (issue #104).
+        """
         body = {
             "id": 1,
             "jsonrpc": "2.0",
@@ -553,16 +560,15 @@ class HADiscoveryClient(threading.Thread):
         # la valeur de demarrage avec son defaut False.
         if self.dry_run:
             _log.info("ha-discovery [DRY-RUN]: commande simulée: %s", json.dumps(body, ensure_ascii=False))
-            return
+            return None
         hook = getattr(self.state, "_ha_inject_hook", None)
         if hook:
-            hook(
-                f"devices/{self.state._client_id or self._device_id}/messages/devicebound",
-                json.dumps(body, ensure_ascii=False),
-                1,
-            )
-        else:
-            _log.warning("ha-discovery: pas de hook d'injection disponible")
+            topic = f"devices/{self.state._client_id or self._device_id}/messages/devicebound"
+            payload = json.dumps(body, ensure_ascii=False)
+            hook(topic, payload, 1)
+            return {"topic": topic, "payload": payload, "qos": 1}
+        _log.warning("ha-discovery: pas de hook d'injection disponible")
+        return None
 
     def _publish_discovery(self):
         with self.state._lock:

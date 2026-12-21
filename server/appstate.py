@@ -34,6 +34,13 @@ ENERGY_SLOT_CONFIRM_EPS = 50.0
 # depasse rarement le GWh, meme sur plusieurs annees : au-dela, la retenue est
 # consideree comme aberrante et ignoree (issue #95).
 ENERGY_FLOOR_MAX_KWH = 1_000_000.0
+# Renvoi automatique d'une consigne non appliquee (issue #104) : un ecart
+# entre la consigne demandee et la valeur UsC relevee declenche le renvoi de
+# la commande memorisee, au plus tot CONSIGNE_RESEND_MIN_INTERVAL apres le
+# dernier envoi (les releves arrivent en rafale) et au plus
+# CONSIGNE_MAX_RESENDS fois (3 envois au total), puis rejet definitif.
+CONSIGNE_RESEND_MIN_INTERVAL = 60.0
+CONSIGNE_MAX_RESENDS = 2
 
 
 def _energy_number(value):
@@ -240,7 +247,11 @@ class AppState:
         self._health = {}
         # Consignes thermostats demandees (en attente de confirmation box).
         # zone (str "0".."9") -> {"requested": float, "confirmed": bool,
-        #   "ts": iso, "attempts": int}
+        #   "ts": iso, "attempts": int, "resends": int, "last_send": epoch,
+        #   "mode": str, "send": {"topic", "payload", "qos"}}
+        # "send" memorise l'envoi reellement effectue pour le rejouer a
+        # l'identique en cas de renvoi (issue #104) ; "attempts" compte les
+        # ecoarts eligibles, "resends" les renvois effectues.
         self._consignes = {}
         # Horodatages de connexion (epoch secondes) pour afficher les durees en haut.
         self._box_since = None
@@ -428,7 +439,10 @@ class AppState:
                     except (TypeError, ValueError):
                         pass
             self._maybe_save_telemetry()
-            self._confirm_consignes_from(data)
+            resends = self._confirm_consignes_from(data)
+        # Renvois hors verrou : le hook d'injection journalise via
+        # emit_message, qui acquiert le verrou d'etat (issue #104).
+        self._resend_consignes(resends)
         if self.history is not None:
             self.history.record_telemetry(data)
 
@@ -752,12 +766,26 @@ class AppState:
             floors = dict(self._energy_floors)
         return {"totals": totals, "floors": floors}
 
-    def request_consigne(self, zone, value):
-        """Enregistre une consigne demandee pour une zone (en attente box)."""
+    def request_consigne(self, zone, value, send=None):
+        """Enregistre une consigne demandee pour une zone (en attente box).
+
+        ``send`` decrit l'envoi reellement effectue (topic, payload, qos) :
+        il est memorise avec la consigne pour etre rejoue a l'identique si la
+        box ne l'applique pas (renvoi automatique, issue #104). Sans ``send``
+        (enregistrement seul, secours), aucun renvoi n'est possible.
+        """
         with self._lock:
             prev = self._consignes.get(zone)
             entry = {"requested": float(value), "confirmed": False, "ts": iso(),
-                     "attempts": 0}
+                     "attempts": 0, "resends": 0, "last_send": time.time(),
+                     "mode": self._mode}
+            if (isinstance(send, dict) and send.get("topic")
+                    and send.get("payload") is not None):
+                entry["send"] = {
+                    "topic": str(send["topic"]),
+                    "payload": str(send["payload"]),
+                    "qos": int(send.get("qos") or 0),
+                }
             self._consignes[zone] = entry
             self._save_consignes()
         if prev is None or prev.get("requested") != entry["requested"]:
@@ -767,17 +795,30 @@ class AppState:
             })
 
     def _confirm_consignes_from(self, data):
-        """Confirme ou rejette les consignes en attente.
+        """Confirme, renvoie ou rejette les consignes en attente.
 
         A appeler sous self._lock : pour chaque zone dont une setpoint<n> est
         presente dans la trame, si elle correspond a une consigne demandee, on
-        la marque confirmee (la box a bien applique la valeur) et on persiste.
-        Si la valeur ne correspond pas, on incremente le compteur d'apres 2
-        tentatives sans concordance, la consigne est supprimee (rejetee).
+        la marque confirmee (la box a bien applique la valeur).
+
+        Si la valeur differe, l'ecart declenche le renvoi de la commande
+        memorisee (issue #104) : au plus tot CONSIGNE_RESEND_MIN_INTERVAL
+        apres le dernier envoi (un releve trop tot ne declenche rien et ne
+        consomme pas de tentative), au plus CONSIGNE_MAX_RESENDS fois, et
+        seulement si la session box est active et que le mode n'a pas change
+        depuis l'envoi initial. Sans renvoi possible, deux ecoarts consecutifs
+        rejettent la consigne comme par le passe.
+
+        Retourne la liste des renvois a effectuer hors verrou : le hook
+        d'injection journalise via emit_message, qui acquiert le verrou
+        d'etat — appeler le hook sous le verrou provoquerait un deadlock.
         """
         setpoint_prefix = telemetry_field(self.profile, "zone_setpoint_prefix", "UsC")
+        now = time.time()
         confirmed = []
         rejected = []
+        resends = []
+        changed = False
         for zone, entry in list(self._consignes.items()):
             if entry.get("confirmed"):
                 continue
@@ -791,28 +832,72 @@ class AppState:
             if abs(got - entry["requested"]) < 0.01:
                 entry["confirmed"] = True
                 entry["ts"] = iso()
+                changed = True
                 confirmed.append(zone)
                 _log.info("confirm_consigne: zone %s CONFIRMEE -> %.1f", zone, got)
+                continue
+
+            # Ecart constate : la box n'a pas applique la consigne.
+            elapsed = now - float(entry.get("last_send") or 0.0)
+            if elapsed < CONSIGNE_RESEND_MIN_INTERVAL:
+                _log.info(
+                    "confirm_consigne: zone %s demandee=%.1f got=%.1f -> ecart "
+                    "constate %.0fs apres l'envoi, sans effet (renvoi non "
+                    "declenche, tentative non consommee)",
+                    zone, entry["requested"], got, elapsed)
+                continue
+
+            attempts = int(entry.get("attempts") or 0) + 1
+            entry["attempts"] = attempts
+            entry["ts"] = iso()
+            changed = True
+            resends_used = int(entry.get("resends") or 0)
+            send = entry.get("send")
+            can_resend = (
+                isinstance(send, dict)
+                and getattr(self, "_ha_inject_hook", None) is not None
+                and self._connected
+                and entry.get("mode") == self._mode
+            )
+            if can_resend and resends_used < CONSIGNE_MAX_RESENDS:
+                entry["resends"] = resends_used + 1
+                entry["last_send"] = now
+                resends.append({
+                    "zone": zone, "requested": entry["requested"],
+                    "attempts": attempts, "resends": entry["resends"],
+                    "ts": entry["ts"], "send": dict(send),
+                })
+                _log.info(
+                    "confirm_consigne: zone %s demandee=%.1f got=%.1f -> renvoi %d/%d",
+                    zone, entry["requested"], got, entry["resends"], CONSIGNE_MAX_RESENDS)
+            elif resends_used >= CONSIGNE_MAX_RESENDS:
+                # 3 envois ecoules sans application : rejet definitif.
+                _log.warning(
+                    "reject_consigne: zone %s demandee=%.1f got=%.1f -> %d envois "
+                    "sans application, suppression de la consigne en attente",
+                    zone, entry["requested"], got, resends_used + 1)
+                del self._consignes[zone]
+                rejected.append({"zone": zone, "requested": entry["requested"],
+                                 "attempts": attempts, "resends": resends_used,
+                                 "ts": iso()})
+            elif attempts >= 2:
+                # Pas de renvoi possible (pas de commande memorisee, session
+                # fermee ou mode change) : deux ecoarts consecutifs rejettent.
+                _log.warning(
+                    "reject_consigne: zone %s demandee=%.1f got=%.1f -> %d/2 tentatives "
+                    "sans concordance, suppression de la consigne en attente",
+                    zone, entry["requested"], got, attempts)
+                del self._consignes[zone]
+                rejected.append({"zone": zone, "requested": entry["requested"],
+                                 "attempts": attempts, "resends": resends_used,
+                                 "ts": iso()})
             else:
-                attempts = entry.get("attempts", 0)
-                if attempts >= 1:
-                    _log.warning(
-                        "reject_consigne: zone %s demandee=%.1f got=%.1f -> %d/%d tentatives, "
-                        "suppression de la consigne en attente",
-                        zone, entry["requested"], got, attempts + 1, 2,
-                    )
-                    del self._consignes[zone]
-                    rejected.append({"zone": zone, "requested": entry["requested"], "ts": iso()})
-                else:
-                    entry["attempts"] = attempts + 1
-                    entry["ts"] = iso()
-                    _log.info(
-                        "confirm_consigne: zone %s demandee=%.1f got=%.1f -> "
-                        "tentative %d/2, en attente",
-                        zone, entry["requested"], got, entry["attempts"],
-                    )
-        if not confirmed and not rejected:
-            return
+                _log.info(
+                    "confirm_consigne: zone %s demandee=%.1f got=%.1f -> "
+                    "tentative %d/2, en attente",
+                    zone, entry["requested"], got, attempts)
+        if not changed:
+            return resends
         self._save_consignes()
         for zone in confirmed:
             entry = self._consignes[zone]
@@ -821,12 +906,45 @@ class AppState:
                 "requested": entry["requested"], "confirmed": True,
                 "attempts": entry.get("attempts", 0), "ts": entry["ts"],
             })
+        for action in resends:
+            self.events.publish({
+                "kind": "consigne", "zone": action["zone"],
+                "requested": action["requested"], "confirmed": False,
+                "status": "retry", "attempts": action["attempts"],
+                "resends": action["resends"], "ts": action["ts"],
+            })
         for rej in rejected:
             self.events.publish({
                 "kind": "consigne", "zone": rej["zone"],
                 "requested": rej["requested"], "confirmed": False,
-                "attempts": 2, "status": "rejected", "ts": rej["ts"],
+                "attempts": rej["attempts"], "resends": rej["resends"],
+                "status": "rejected", "ts": rej["ts"],
             })
+        return resends
+
+    def _resend_consignes(self, actions):
+        """Rejoue les commandes de consigne memorisees (issue #104).
+
+        A appeler hors verrou : le hook d'injection journalise l'envoi via
+        emit_message, qui lit state.mode (acquisition du verrou).
+        """
+        if not actions:
+            return
+        hook = getattr(self, "_ha_inject_hook", None)
+        if hook is None:
+            _log.warning("resend_consigne: pas de hook d'injection disponible, %d renvoi(s) abandonne(s)",
+                         len(actions))
+            return
+        for action in actions:
+            send = action["send"]
+            try:
+                hook(send["topic"], send["payload"], int(send.get("qos") or 0))
+                _log.info("resend_consigne: zone %s -> %.1f renvoyee (renvoi %d/%d)",
+                          action["zone"], action["requested"],
+                          action["resends"], CONSIGNE_MAX_RESENDS)
+            except Exception as exc:
+                _log.warning("resend_consigne: zone %s envoi echoue: %s",
+                             action["zone"], exc)
 
     def consignes_state(self):
         with self._lock:

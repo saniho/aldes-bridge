@@ -211,6 +211,21 @@ def test_api_consigne_post():
     assert r["consignes"]["0"]["requested"] == 22.0
 
 
+def test_api_consigne_post_avec_envoi_memoise():
+    state = AppState("h", 8883, EventBus())
+    port, _, _ = _start_web(state)
+    send = {"topic": "devices/abc/messages/devicebound",
+            "payload": '{"method":"changeConsigneC0"}', "qos": 1}
+    r = _req(port, "/api/consigne", "POST",
+             {"zone": "0", "value": 17.0, "send": send})
+    assert r["consignes"]["0"]["requested"] == 17.0
+    assert r["consignes"]["0"]["resends"] == 0
+    # L'envoi est memorise cote etat pour le renvoi automatique (issue #104),
+    # mais n'est pas expose par l'API.
+    assert state._consignes["0"]["send"] == send
+    assert "send" not in r["consignes"]["0"]
+
+
 # --- /api/history — validation start < end ---
 
 def test_api_history_series_start_ge_end_returns_400():

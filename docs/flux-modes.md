@@ -104,7 +104,12 @@ Points clés :
 - le rejeu de l'API Aldes est **lecture des télémetries captées** + écriture vers la box
   via `engine.inject` (`devices/<boxid>/messages/devicebound`) ;
 - la **confirmation** d'une consigne arrive quand la box rejoue la valeur (`UsC<n>`)
-  dans une télémetrie ultérieure (`_confirm_consignes_from`).
+  dans une télémetrie ultérieure (`_confirm_consignes_from`) ;
+- si la valeur relevée **diffère** de la consigne demandée, le bridge **renvoie** la
+  commande mémorisée (topic/payload/qos à l'identique) : au plus tôt 60 s après le
+  dernier envoi, au plus 2 renvois (3 envois au total), et seulement si la session
+  box est active et le mode inchangé — puis rejet définitif (`status=rejected`)
+  (issue #104).
 
 ## Mode raw — client MQTT natif (bonus)
 

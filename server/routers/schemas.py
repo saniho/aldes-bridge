@@ -24,12 +24,18 @@ class RawBody(BaseModel):
 class ConsigneBody(BaseModel):
     zone: str
     value: float
+    # Envoi reellement effectue (topic/payload/qos) : memorise pour le rejouer
+    # en cas de renvoi automatique (issue #104). Optionnel : sans envoi, la
+    # consigne est enregistree seule et ne peut pas etre renvoyee.
+    send: SendBody | None = None
 
 
 class ConsigneEntry(BaseModel):
     requested: float
     confirmed: bool
     ts: str
+    attempts: int = 0
+    resends: int = 0
 
 
 class RawConfig(BaseModel):

@@ -133,7 +133,8 @@ def api_consigne_get(request: Request):
 @router.post("/consigne", response_model=ConsigneList)
 def api_consigne_post(request: Request, body: ConsigneBody):
     st = get_state(request)
-    st.request_consigne(body.zone, body.value)
+    send = body.send.model_dump() if body.send is not None else None
+    st.request_consigne(body.zone, body.value, send=send)
     return {"ok": True, "consignes": st.consignes_state()}
 
 
