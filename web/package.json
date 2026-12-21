@@ -1,7 +1,7 @@
 {
   "name": "aldes-bridge-web",
   "private": true,
-  "version": "0.25.5",
+  "version": "0.26.0-beta1",
   "type": "module",
   "scripts": {
     "dev": "vite",
