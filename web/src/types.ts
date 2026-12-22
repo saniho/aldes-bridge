@@ -68,7 +68,7 @@ export interface ConsigneEvent {
   confirmed: boolean
   attempts?: number
   resends?: number
-  status?: 'pending' | 'retry' | 'rejected'
+  status?: 'pending' | 'retry' | 'rejected' | 'superseded'
   ts?: string
 }
 

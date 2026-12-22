@@ -190,8 +190,9 @@ const { messages, lastSnapshot } = useMemo(() => {
     for (const e of events) {
       if (e.kind === 'consigne') {
         const ce = e as ConsigneEvent
-        if (ce.status === 'rejected') {
-          // Conformite definitive : la consigne n'est plus en attente.
+        if (ce.status === 'rejected' || ce.status === 'superseded') {
+          // Conformite definitive ou modification externe : la consigne n'est
+          // plus en attente.
           setConsignes((c) => {
             if (!(ce.zone in c)) return c
             const rest = { ...c }
