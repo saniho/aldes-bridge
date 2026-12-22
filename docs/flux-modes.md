@@ -105,11 +105,16 @@ Points clés :
   via `engine.inject` (`devices/<boxid>/messages/devicebound`) ;
 - la **confirmation** d'une consigne arrive quand la box rejoue la valeur (`UsC<n>`)
   dans une télémetrie ultérieure (`_confirm_consignes_from`) ;
-- si la valeur relevée **diffère** de la consigne demandée, le bridge **renvoie** la
-  commande mémorisée (topic/payload/qos à l'identique) : au plus tôt 60 s après le
-  dernier envoi, au plus 2 renvois (3 envois au total), et seulement si la session
-  box est active et le mode inchangé — puis rejet définitif (`status=rejected`)
-  (issue #104).
+- si la valeur relevée **diffère** de la consigne demandée, le bridge classe
+  l'écart : si elle correspond à un état connu de l'épisode (baseline relevée
+  avant l'envoi ou valeur déjà demandée), c'est un **échec d'application** et
+  la commande mémorisée est **renvoyée** (topic/payload/qos à l'identique) —
+  au plus tôt 60 s après le dernier envoi, au plus 2 renvois (3 envois au
+  total), et seulement si la session box est active et le mode inchangé — puis
+  rejet définitif (`status=rejected`) ;
+- si la valeur relevée est **inconnue de l'épisode** (ex. modification depuis
+  le panneau mural), la consigne est **annulée sans renvoi**
+  (`status=superseded`) : la décision revient à l'utilisateur (issue #104).
 
 ## Mode raw — client MQTT natif (bonus)
 

@@ -766,6 +766,46 @@ class AppState:
             floors = dict(self._energy_floors)
         return {"totals": totals, "floors": floors}
 
+    def _last_setpoint(self, zone):
+        """Derniere valeur UsC<zone> connue dans les telemetries (ou None).
+
+        A appeler sous self._lock : sert de reference "etat de la box avant
+        nous" au moment de l'envoi d'une consigne (issue #104).
+        """
+        key = telemetry_field(self.profile, "zone_setpoint_prefix", "UsC") + str(zone)
+        best = None
+        best_ts = -1.0
+        for fields in self.telemetry.values():
+            if key not in fields:
+                continue
+            try:
+                value = float(fields[key])
+            except (TypeError, ValueError):
+                continue
+            ts = float(fields.get("_upd_at") or 0.0)
+            if ts >= best_ts:
+                best, best_ts = value, ts
+        return best
+
+    @staticmethod
+    def _is_external_setpoint(entry, got):
+        """Vrai si ``got`` est une valeur inconnue de l'episode (modification
+        externe, ex. panneau mural) plutot qu'un echec d'application.
+
+        La valeur relevee est comparee a la baseline (etat de la box avant
+        l'envoi) et a toutes les valeurs demandees pendant l'episode. Sans
+        baseline connue, aucun verdict n'est possible : on conserve le
+        comportement historique (ecart = echec d'application).
+        """
+        baseline = entry.get("baseline")
+        if baseline is None:
+            return False
+        try:
+            refs = [float(baseline)] + [float(v) for v in entry.get("prev") or []]
+        except (TypeError, ValueError):
+            return False
+        return all(abs(got - v) >= 0.01 for v in refs)
+
     def request_consigne(self, zone, value, send=None):
         """Enregistre une consigne demandee pour une zone (en attente box).
 
@@ -773,12 +813,30 @@ class AppState:
         il est memorise avec la consigne pour etre rejoue a l'identique si la
         box ne l'applique pas (renvoi automatique, issue #104). Sans ``send``
         (enregistrement seul, secours), aucun renvoi n'est possible.
+
+        L'entree memorise aussi la ``baseline`` (derniere setpoint connue avant
+        l'envoi) et les valeurs deja ``prev`` demandees dans l'episode : elles
+        permettent de distinguer un echec d'application d'une modification
+        externe de la consigne (issue #104).
         """
         with self._lock:
             prev = self._consignes.get(zone)
             entry = {"requested": float(value), "confirmed": False, "ts": iso(),
                      "attempts": 0, "resends": 0, "last_send": time.time(),
                      "mode": self._mode}
+            if prev is not None and not prev.get("confirmed"):
+                # Meme episode : on garde la reference initiale et l'historique
+                # des valeurs demandees (double pression du panneau mural).
+                baseline = prev.get("baseline")
+                if baseline is None:
+                    baseline = self._last_setpoint(zone)
+                older = list(prev.get("prev") or [])
+                older.append(float(prev["requested"]))
+                entry["baseline"] = baseline
+                entry["prev"] = older[-10:]
+            else:
+                entry["baseline"] = self._last_setpoint(zone)
+                entry["prev"] = []
             if (isinstance(send, dict) and send.get("topic")
                     and send.get("payload") is not None):
                 entry["send"] = {
@@ -801,13 +859,18 @@ class AppState:
         presente dans la trame, si elle correspond a une consigne demandee, on
         la marque confirmee (la box a bien applique la valeur).
 
-        Si la valeur differe, l'ecart declenche le renvoi de la commande
-        memorisee (issue #104) : au plus tot CONSIGNE_RESEND_MIN_INTERVAL
-        apres le dernier envoi (un releve trop tot ne declenche rien et ne
-        consomme pas de tentative), au plus CONSIGNE_MAX_RESENDS fois, et
-        seulement si la session box est active et que le mode n'a pas change
-        depuis l'envoi initial. Sans renvoi possible, deux ecoarts consecutifs
-        rejettent la consigne comme par le passe.
+        Si la valeur differe, le bridge classe l'ecart (issue #104) :
+
+        - valeur inconnue de l'episode (different de la baseline et de toutes
+          les valeurs demandeeres) : modification externe (panneau mural) ->
+          la consigne est annulee sans tentative ni renvoi (status=superseded) ;
+        - sinon echec d'application : renvoi de la commande memorisee au plus
+          tot CONSIGNE_RESEND_MIN_INTERVAL apres le dernier envoi (un releve
+          trop tot ne declenche rien et ne consomme pas de tentative), au plus
+          CONSIGNE_MAX_RESENDS fois, et seulement si la session box est active
+          et que le mode n'a pas change depuis l'envoi initial. Sans renvoi
+          possible, deux ecoarts consecutifs rejettent la consigne comme par
+          le passe.
 
         Retourne la liste des renvois a effectuer hors verrou : le hook
         d'injection journalise via emit_message, qui acquiert le verrou
@@ -817,6 +880,7 @@ class AppState:
         now = time.time()
         confirmed = []
         rejected = []
+        superseded = []
         resends = []
         changed = False
         for zone, entry in list(self._consignes.items()):
@@ -835,6 +899,21 @@ class AppState:
                 changed = True
                 confirmed.append(zone)
                 _log.info("confirm_consigne: zone %s CONFIRMEE -> %.1f", zone, got)
+                continue
+
+            # Modification externe (panneau mural...) : la valeur relevee ne
+            # correspond ni a la consigne demandee, ni a l'etat connu avant
+            # l'envoi, ni a une valeur demandee dans l'episode. On annule sans
+            # renvoi ni tentative consommee (issue #104).
+            if self._is_external_setpoint(entry, got):
+                changed = True
+                superseded.append({"zone": zone, "requested": entry["requested"],
+                                   "ts": iso()})
+                del self._consignes[zone]
+                _log.info(
+                    "supersede_consigne: zone %s demandee=%.1f got=%.1f -> "
+                    "valeur externe, consigne annulee sans renvoi",
+                    zone, entry["requested"], got)
                 continue
 
             # Ecart constate : la box n'a pas applique la consigne.
@@ -919,6 +998,12 @@ class AppState:
                 "requested": rej["requested"], "confirmed": False,
                 "attempts": rej["attempts"], "resends": rej["resends"],
                 "status": "rejected", "ts": rej["ts"],
+            })
+        for sup in superseded:
+            self.events.publish({
+                "kind": "consigne", "zone": sup["zone"],
+                "requested": sup["requested"], "confirmed": False,
+                "status": "superseded", "ts": sup["ts"],
             })
         return resends
 

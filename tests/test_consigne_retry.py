@@ -6,6 +6,11 @@ telemetrie declenche le renvoi de la commande memorisee : au plus tot 60 s
 apres le dernier envoi, au plus 2 renvois (3 envois au total), puis rejet
 definitif. Le renvoi n'a lieu que si la session box est active et que le mode
 n'a pas change depuis l'envoi initial.
+
+Si la valeur relevee est une valeur inconnue de l'episode (ni la baseline
+conue avant l'envoi, ni une valeur deja demandee), il s'agit d'une
+modification externe (panneau mural) : la consigne est annulee sans renvoi
+(status=superseded).
 """
 import json
 import time
@@ -206,6 +211,143 @@ def test_consigne_memoisee_survit_au_redemarrage(tmp_path):
     assert entry["send"] == SEND
     assert entry["resends"] == 0
     assert entry["last_send"] > 0
+
+
+# --- Modification externe : annulation sans renvoi (issue #104) ---
+
+
+def _seed_setpoint(state, zone, value):
+    """Simule une telemetrie connue pour la zone (baseline)."""
+    with state._lock:
+        state.telemetry["pid-test"] = {
+            "UsC%s" % zone: value, "_upd_at": time.time(),
+        }
+
+
+def test_baseline_lue_dans_la_telemetrie():
+    state = _state()
+    _seed_setpoint(state, "0", 20.0)
+
+    state.request_consigne("0", 17.0, send=SEND)
+
+    entry = state._consignes["0"]
+    assert entry["baseline"] == 20.0
+    assert entry["prev"] == []
+
+
+def test_modification_externe_annule_sans_renvoi():
+    # Panneau mural mis a 25 C alors que 17 C est en attente : la valeur
+    # relevee est inconnue de l'episode, la consigne est annulee.
+    state = _state()
+    calls = _hook(state)
+    _seed_setpoint(state, "0", 20.0)
+    state.request_consigne("0", 17.0, send=SEND)
+    _age_last_send(state, "0", CONSIGNE_RESEND_MIN_INTERVAL + 1)
+
+    _confirm(state, 25.0)
+
+    # Ni renvoi, ni tentative consommee : la decision revient au panneau.
+    assert calls == []
+    assert "0" not in state._consignes
+    sup = _events(state, "superseded")
+    assert sup and sup[-1]["zone"] == "0"
+    assert sup[-1]["requested"] == 17.0
+    assert _events(state, "retry") == []
+    assert _events(state, "rejected") == []
+
+
+def test_modification_externe_annule_immediatement():
+    # L'annulation n'est pas soumise a la garde de 60 s : elle ne coute rien.
+    state = _state()
+    calls = _hook(state)
+    _seed_setpoint(state, "0", 20.0)
+    state.request_consigne("0", 17.0, send=SEND)
+
+    _confirm(state, 25.0)
+
+    assert calls == []
+    assert "0" not in state._consignes
+    assert _events(state, "superseded")
+
+
+def test_ecart_sur_baseline_renvoie_la_commande():
+    # La PAC reste a sa valeur d'avant l'envoi : echec d'application classique.
+    state = _state()
+    calls = _hook(state)
+    _seed_setpoint(state, "0", 20.0)
+    state.request_consigne("0", 17.0, send=SEND)
+    _age_last_send(state, "0", CONSIGNE_RESEND_MIN_INTERVAL + 1)
+
+    _confirm(state, 20.0)
+
+    assert calls == [(SEND["topic"], SEND["payload"], SEND["qos"])]
+    assert state._consignes["0"]["resends"] == 1
+    assert _events(state, "superseded") == []
+
+
+def test_double_pressage_renvoie_pour_valeur_demandee_precedente():
+    # 19 -> 18 -> 17 depuis le panneau, la PAC reste a 18 : la valeur 18 a
+    # deja ete demandee dans l'episode, ce n'est pas un changement externe.
+    state = _state()
+    calls = _hook(state)
+    _seed_setpoint(state, "0", 19.0)
+    state.request_consigne("0", 18.0, send=SEND)
+    state.request_consigne("0", 17.0, send=SEND)
+    entry = state._consignes["0"]
+    assert entry["baseline"] == 19.0
+    assert entry["prev"] == [18.0]
+    _age_last_send(state, "0", CONSIGNE_RESEND_MIN_INTERVAL + 1)
+
+    _confirm(state, 18.0)
+
+    assert calls == [(SEND["topic"], SEND["payload"], SEND["qos"])]
+    assert state._consignes["0"]["resends"] == 1
+    assert _events(state, "superseded") == []
+
+
+def test_modification_externe_annule_une_consigne_sans_envoi():
+    # Enregistrement seul (API sans envoi memorise) : la valeur externe
+    # annule la consigne au lieu de la rejeter apres deux ecoarts.
+    state = _state()
+    calls = _hook(state)
+    _seed_setpoint(state, "0", 20.0)
+    state.request_consigne("0", 17.0)
+
+    _confirm(state, 25.0)
+
+    assert calls == []
+    assert "0" not in state._consignes
+    assert _events(state, "superseded")
+    assert _events(state, "rejected") == []
+
+
+def test_sans_baseline_ecart_comportement_hist():
+    # Jamais de telemetrie connue : aucun verdict externe possible, la
+    # logique historique (tentatives puis rejet) s'applique.
+    state = _state()
+    calls = _hook(state)
+    state.request_consigne("0", 17.0, send=SEND)
+    _age_last_send(state, "0", CONSIGNE_RESEND_MIN_INTERVAL + 1)
+
+    _confirm(state, 25.0)
+
+    assert calls == [(SEND["topic"], SEND["payload"], SEND["qos"])]
+    assert _events(state, "superseded") == []
+
+
+def test_episode_reapres_confirmation_reinitialise_la_baseline():
+    # Apres confirmation, une nouvelle demande repart d'une baseline fraiche.
+    state = _state()
+    _seed_setpoint(state, "0", 20.0)
+    state.request_consigne("0", 17.0, send=SEND)
+    _confirm(state, 17.0)
+    assert state._consignes["0"]["confirmed"] is True
+
+    _seed_setpoint(state, "0", 17.0)
+    state.request_consigne("0", 22.0, send=SEND)
+    entry = state._consignes["0"]
+    assert entry["baseline"] == 17.0
+    assert entry["prev"] == []
 
 
 # --- Cote HA : memorisation de l'envoi reel ---
