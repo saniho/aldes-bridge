@@ -1,0 +1,60 @@
+version: 2
+updates:
+  # Frontend (web/) : vite + @vitejs/plugin-react + esbuild doivent bouger
+  # ensemble, sinon npm ci casse sur les peer dependencies (ERESOLVE).
+  - package-ecosystem: "npm"
+    directory: "/web"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    groups:
+      vite-toolchain:
+        patterns:
+          - "vite"
+          - "@vitejs/plugin-react"
+          - "esbuild"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
+      babel:
+        patterns:
+          - "@babel/*"
+          - "semver"
+      postcss:
+        patterns:
+          - "postcss"
+          - "nanoid"
+          - "source-map-js"
+
+  # Backend python : requirements.txt n'est pas pince (bornes >=), Dependabot
+  # suit les CVE mais ne peut pas resolver de version exacte tant qu'il n'y a
+  # pas de lockfile. Ajoute quand meme l'ecosysteme pour les futurs pins.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+
+  # Workflows GitHub Actions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
